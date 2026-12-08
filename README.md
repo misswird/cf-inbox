@@ -1,6 +1,6 @@
 # 云端收件箱：只收 Google Voice 邮件
 
-> 本项目由 [Muse](https://muse.ai) 开发 —— Meta 的个人 AI 助手。
+> 本项目是个人开发测试的项目，出现任何问题概不负责！
 
 不用登录 Google，也能在自己的网页上看 Gmail 里收到的 Google Voice（GV）通知邮件。
 有几个 GV 号码，就接几个 Gmail 账号，全部收到同一个收件页里。
