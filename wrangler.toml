@@ -1,0 +1,62 @@
+# cf-inbox — Cloudflare Worker 配置
+# 部署前必须替换的占位符都标了 <...>，不要直接部署本文件而不改。
+# 注意：INBOX_TOKEN 是密钥，绝不能写进本文件，
+# 请用命令设置：npx wrangler secret put INBOX_TOKEN
+
+name = "cf-inbox"
+main = "src/worker.js"
+compatibility_date = "2026-12-08"
+
+# ---------------------------------------------------------------------------
+# KV 绑定：存邮件全文 + 收件箱索引。Wrangler 支持部署时自动创建：
+# 若下面不填 id，首次 `npx wrangler deploy` 会自动创建一个以 cf-inbox
+# 为前缀的 KV 命名空间并绑定；也可以先手动创建再把 id 填进来：
+#   npx wrangler kv namespace create INBOX_KV
+#   # 把返回的 id 填到下面，取消注释
+# ---------------------------------------------------------------------------
+[[kv_namespaces]]
+binding = "INBOX_KV"
+# id = "<KV 命名空间 ID，手动创建后填入>"
+
+[vars]
+# 收件地址：Gmail 筛选器转发到的地址，也是 Email Routing 规则的收件方
+INBOX_ADDRESS = "inbox@example.com"
+
+# 前端 Pages 域名（部署 Pages 后改成实际域名；多个用逗号分隔）
+# 例如：ALLOWED_ORIGIN = "https://mail.example.com"
+ALLOWED_ORIGIN = "https://mail.example.com,https://<your-pages-project>.pages.dev"
+
+# —— Google Voice 过滤（Ella 需求：只转发所有 GV 通知邮件，其他不要）——
+# GV_ONLY = "true"：Worker 收到非 GV 邮件时直接丢弃，不存、不显示，
+#   只把丢弃数量记在 KV 的 meta:dropped 里。设为 "false" 可临时关闭过滤。
+GV_ONLY = "true"
+# GV_MATCH_MODE：standard（默认，发件人/主题/正文任一命中即为 GV）
+#   或 strict（仅发件人或发件域名命中才算 GV，误判最少）。
+GV_MATCH_MODE = "standard"
+# 以下判定常量已按 Ella 2026-12-08 转来的真实 GV 邮件锁定：
+# From Google Voice <voice-noreply@google.com>，Subject “收到来自 83356 的新短信”。
+# 发件人候选：语音留言通知含 voice-noreply@google.com；
+#   短信通知发件人形如 <号码>@txt.voice.google.com。
+GV_SENDERS = "voice-noreply@google.com"
+GV_SENDER_CONTAINS = "googlevoice,voice-noreply"
+GV_SENDER_DOMAINS = "txt.voice.google.com"
+GV_SUBJECT_KEYWORDS = "Google Voice,New voicemail,New text message,Missed call,收到来自,新短信,新语音留言,未接来电"
+GV_BODY_MARKERS = "voice.google.com/voicemail,voice.google.com,有关短信的电子邮件通知,voice.google.com/settings#messaging"
+
+# —— 可选分发（方案 B，默认关闭）——
+# 若走方案 B（Gmail 只转发到本 Worker，由 Worker 再分发到其余目标邮箱），
+# 在这里填其余目标邮箱（逗号分隔），并先在 Cloudflare Email Routing 里
+# 把它们验证为“目标地址”。若走方案 A（Gmail 筛选器直接转发到 6 个地址），
+# 请保持 FORWARD_TO 为空。
+FORWARD_TO = ""
+
+# ---------------------------------------------------------------------------
+# Pages 项目配置（Pages 与 Worker 是两个项目，不要混在一起）：
+#   Pages 项目名：cf-inbox-pages（建议）
+#   构建输出目录：public
+#   自定义域名：mail.example.com（DNS 里加一条 CNAME 指向 Pages 项目域名，
+#   或在 Pages 项目里绑定自定义域名，见 README）
+# Email Routing 规则（在 Cloudflare 控制台里建，不要写进本文件）：
+#   域名 example.com，规则：收件人 inbox@example.com → 动作“发送到 Worker”→
+#   选择本 Worker cf-inbox。同一地址不要再建第二条同名规则。
+# ---------------------------------------------------------------------------

@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="2116" viewBox="0 0 1080 2116" font-family="sans-serif">
+<rect width="1080" height="2116" fill="#F7F8FA"/>
+<text x="60" y="88" font-size="46" font-weight="bold" fill="#1E222A">云端收件箱思路图</text>
+<text x="60" y="128" font-size="26" fill="#646C7A">只收 Google Voice 邮件 · 有 GV 的 Gmail 共用 1 个收件页</text>
+<rect x="60" y="168" width="960" height="200" rx="20" fill="#FFFFFF" stroke="#E2E5EA" stroke-width="2"/>
+<rect x="60" y="168" width="10" height="200" rx="5" fill="#2F6FED"/>
+<circle cx="105" cy="220" r="26" fill="#2F6FED"/>
+<text x="105" y="230" font-size="28" font-weight="bold" fill="#FFFFFF" text-anchor="middle">1</text>
+<text x="150" y="230" font-size="30" font-weight="bold" fill="#1E222A">有 GV 的 Gmail 账号</text>
+<text x="150" y="276" font-size="24" fill="#3C424E">每个绑定了 GV 号码的 Gmail 账号</text>
+<text x="150" y="310" font-size="24" fill="#3C424E">有几个 GV 号码，就有几个源账号</text>
+<text x="150" y="344" font-size="24" fill="#3C424E">每个账号单独设一条筛选器</text>
+<line x1="540" y1="372" x2="540" y2="390" stroke="#969EAC" stroke-width="3"/>
+<polygon points="531,390 549,390 540,400" fill="#969EAC"/>
+<rect x="60" y="402" width="960" height="234" rx="20" fill="#FFFFFF" stroke="#E2E5EA" stroke-width="2"/>
+<rect x="60" y="402" width="10" height="234" rx="5" fill="#0E9F8A"/>
+<circle cx="105" cy="454" r="26" fill="#0E9F8A"/>
+<text x="105" y="464" font-size="28" font-weight="bold" fill="#FFFFFF" text-anchor="middle">2</text>
+<text x="150" y="464" font-size="30" font-weight="bold" fill="#1E222A">Gmail 筛选器 · 只转 GV 邮件</text>
+<text x="150" y="510" font-size="24" fill="#3C424E">条件：发件人是 Google Voice 通知地址</text>
+<text x="150" y="544" font-size="24" fill="#3C424E">语音留言 / 短信通知都算</text>
+<text x="150" y="578" font-size="24" fill="#3C424E">只勾“转发给”，不勾其他项</text>
+<text x="150" y="612" font-size="24" fill="#3C424E">不开启“转发所有邮件”</text>
+<line x1="540" y1="640" x2="540" y2="658" stroke="#969EAC" stroke-width="3"/>
+<polygon points="531,658 549,658 540,668" fill="#969EAC"/>
+<rect x="60" y="670" width="960" height="166" rx="20" fill="#FFFFFF" stroke="#E2E5EA" stroke-width="2"/>
+<rect x="60" y="670" width="10" height="166" rx="5" fill="#7C5CFC"/>
+<circle cx="105" cy="722" r="26" fill="#7C5CFC"/>
+<text x="105" y="732" font-size="28" font-weight="bold" fill="#FFFFFF" text-anchor="middle">3</text>
+<text x="150" y="732" font-size="30" font-weight="bold" fill="#1E222A">统一收件地址</text>
+<text x="150" y="778" font-size="24" fill="#3C424E">统一收件地址（已隐藏）</text>
+<text x="150" y="812" font-size="24" fill="#3C424E">所有账号的 GV 邮件都发到这里</text>
+<line x1="540" y1="840" x2="540" y2="858" stroke="#969EAC" stroke-width="3"/>
+<polygon points="531,858 549,858 540,868" fill="#969EAC"/>
+<rect x="60" y="870" width="960" height="166" rx="20" fill="#FFFFFF" stroke="#E2E5EA" stroke-width="2"/>
+<rect x="60" y="870" width="10" height="166" rx="5" fill="#E8590C"/>
+<circle cx="105" cy="922" r="26" fill="#E8590C"/>
+<text x="105" y="932" font-size="28" font-weight="bold" fill="#FFFFFF" text-anchor="middle">4</text>
+<text x="150" y="932" font-size="30" font-weight="bold" fill="#1E222A">Cloudflare Email Routing</text>
+<text x="150" y="978" font-size="24" fill="#3C424E">规则（已启用）</text>
+<text x="150" y="1012" font-size="24" fill="#3C424E">收到统一收件地址的信 → 发送到 Worker</text>
+<line x1="540" y1="1040" x2="540" y2="1058" stroke="#969EAC" stroke-width="3"/>
+<polygon points="531,1058 549,1058 540,1068" fill="#969EAC"/>
+<rect x="60" y="1070" width="960" height="200" rx="20" fill="#FFFFFF" stroke="#E2E5EA" stroke-width="2"/>
+<rect x="60" y="1070" width="10" height="200" rx="5" fill="#0B7285"/>
+<circle cx="105" cy="1122" r="26" fill="#0B7285"/>
+<text x="105" y="1132" font-size="28" font-weight="bold" fill="#FFFFFF" text-anchor="middle">5</text>
+<text x="150" y="1132" font-size="30" font-weight="bold" fill="#1E222A">Worker cf-inbox · 收信</text>
+<text x="150" y="1178" font-size="24" fill="#3C424E">第二重 GV 判定：发件人 / 主题关键词 / 正文</text>
+<text x="150" y="1212" font-size="24" fill="#3C424E">正文含 voice.google.com 才算 GV</text>
+<text x="150" y="1246" font-size="24" fill="#3C424E">是 GV → 存入 KV；不是 GV → 丢弃，只记数</text>
+<line x1="540" y1="1274" x2="540" y2="1292" stroke="#969EAC" stroke-width="3"/>
+<polygon points="531,1292 549,1292 540,1302" fill="#969EAC"/>
+<rect x="60" y="1304" width="960" height="200" rx="20" fill="#FFFFFF" stroke="#E2E5EA" stroke-width="2"/>
+<rect x="60" y="1304" width="10" height="200" rx="5" fill="#5C7CFA"/>
+<circle cx="105" cy="1356" r="26" fill="#5C7CFA"/>
+<text x="105" y="1366" font-size="28" font-weight="bold" fill="#FFFFFF" text-anchor="middle">6</text>
+<text x="150" y="1366" font-size="30" font-weight="bold" fill="#1E222A">KV 存储</text>
+<text x="150" y="1412" font-size="24" fill="#3C424E">msg:&lt;id&gt; 单封邮件全文</text>
+<text x="150" y="1446" font-size="24" fill="#3C424E">inbox:index 收件箱索引（最新在前）</text>
+<text x="150" y="1480" font-size="24" fill="#3C424E">meta 统计与丢弃计数</text>
+<line x1="540" y1="1508" x2="540" y2="1526" stroke="#969EAC" stroke-width="3"/>
+<polygon points="531,1526 549,1526 540,1536" fill="#969EAC"/>
+<rect x="60" y="1538" width="960" height="200" rx="20" fill="#FFFFFF" stroke="#E2E5EA" stroke-width="2"/>
+<rect x="60" y="1538" width="10" height="200" rx="5" fill="#2B8A3E"/>
+<circle cx="105" cy="1590" r="26" fill="#2B8A3E"/>
+<text x="105" y="1600" font-size="28" font-weight="bold" fill="#FFFFFF" text-anchor="middle">7</text>
+<text x="150" y="1600" font-size="30" font-weight="bold" fill="#1E222A">Worker API · 取信</text>
+<text x="150" y="1646" font-size="24" fill="#3C424E">/api/health · /api/inbox · /api/message</text>
+<text x="150" y="1680" font-size="24" fill="#3C424E">/api/read · /api/delete</text>
+<text x="150" y="1714" font-size="24" fill="#3C424E">除 health 外都要带 INBOX_TOKEN</text>
+<line x1="540" y1="1742" x2="540" y2="1760" stroke="#969EAC" stroke-width="3"/>
+<polygon points="531,1760 549,1760 540,1770" fill="#969EAC"/>
+<rect x="60" y="1772" width="960" height="234" rx="20" fill="#FFFFFF" stroke="#E2E5EA" stroke-width="2"/>
+<rect x="60" y="1772" width="10" height="234" rx="5" fill="#1971C2"/>
+<circle cx="105" cy="1824" r="26" fill="#1971C2"/>
+<text x="105" y="1834" font-size="28" font-weight="bold" fill="#FFFFFF" text-anchor="middle">8</text>
+<text x="150" y="1834" font-size="30" font-weight="bold" fill="#1E222A">Pages 前端 · 看信</text>
+<text x="150" y="1880" font-size="24" fill="#3C424E">收件页地址（已隐藏）</text>
+<text x="150" y="1914" font-size="24" fill="#3C424E">自定义域名（已隐藏）</text>
+<text x="150" y="1948" font-size="24" fill="#3C424E">打开即看，每 15 秒自动刷新</text>
+<text x="150" y="1982" font-size="24" fill="#3C424E">密钥只保存在浏览器本地</text>
+<text x="540" y="2058" font-size="24" fill="#646C7A" text-anchor="middle">一个收件页收齐所有有 GV 的 Gmail 邮件 — 其他邮件一律不转、不存、不显示</text>
+</svg>

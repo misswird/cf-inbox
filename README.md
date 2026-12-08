@@ -1,0 +1,168 @@
+# 云端收件箱：只收 Google Voice 邮件
+
+> 本项目由 [Muse](https://muse.ai) 开发 —— Meta 的个人 AI 助手。
+
+不用登录 Google，也能在自己的网页上看 Gmail 里收到的 Google Voice（GV）通知邮件。
+有几个 GV 号码，就接几个 Gmail 账号，全部收到同一个收件页里。
+
+## 这是做什么的
+
+Google Voice 号码收到短信或语音留言时，Google 会给绑定的 Gmail 发一封通知邮件。
+这个项目把那些通知邮件单独拎出来，放到一个属于你自己的实时收件页上：
+
+- GV 收到短信 → Google 发通知邮件到 Gmail → Gmail 筛选器只转 GV 邮件 → Cloudflare 收信、存信 → 网页打开即看
+- 其他 Gmail 邮件一律不转、不存、不显示
+- 整套东西跑在你自己的 Cloudflare 账号和域名上，没有第三方接码平台，不会过期，也没有服务器要维护
+
+说白了，就是一个长期能用的网页接码页：GV 号码收验证码短信，网页上直接看。
+
+## 思路图
+
+![云端收件箱思路图](docs/diagram.svg)
+
+## 架构
+
+```
+有 GV 的 Gmail 账号（每个账号单独设筛选器，只转 GV 邮件）
+  │ 全部转发到同一个地址 inbox@example.com
+  ▼
+Cloudflare Email Routing 规则：inbox@example.com → 发送到 Worker
+  │ Worker email() 第二重 GV 判定
+  ▼
+Worker（src/worker.js）→ KV 存储（邮件全文 + 索引 + 统计）
+  │ Worker fetch() 提供 JSON API
+  ▼
+Pages 前端（public/index.html），打开即看，每 15 秒自动刷新
+```
+
+| 部分 | 说明 |
+| --- | --- |
+| `src/worker.js` | Worker：收邮件、GV 二次判定、存 KV、JSON API（零依赖，内置 MIME 解析） |
+| `public/index.html` | Pages 前端：单文件、深色主题、手机友好 |
+| `wrangler.toml` | Worker 配置：名字、KV 绑定、GV 判定常量、前端域名 |
+| `test/test-worker.mjs` | 本地测试（模拟 KV + 模拟邮件，不连 Cloudflare），`npm test` 应为 4/4 通过 |
+| `docs/diagram.svg` | 思路图 |
+
+### 为什么选 KV 而不是 D1
+
+邮件是“写一次、按键读”的简单结构，不需要联表查询，KV 足够：全球复制、读延迟低、
+配置最简单（一个 `[[kv_namespaces]]` 绑定）。代价是最终一致性、列表靠自维护的索引数组
+（`inbox:index`，最多 500 封）、索引键每秒最多写 1 次——个人收件箱的量完全够用。
+
+### GV 判定规则（Worker 第二重过滤）
+
+`GV_ONLY = "true"` 时只收 GV 邮件，非 GV 直接丢弃，只把丢弃数量记在 KV 的 `meta:dropped` 里。
+默认 `standard` 模式，以下任一命中即判定为 GV 邮件：
+
+1. 发件人地址等于 `voice-noreply@google.com`，或发件人含 `googlevoice` / `voice-noreply`；
+2. 发件域名等于 `txt.voice.google.com`；
+3. 主题含 `Google Voice`、`New voicemail`、`New text message`、`Missed call`、`收到来自`、`新短信`、`新语音留言`、`未接来电`；
+4. 正文含 `voice.google.com/voicemail`、`voice.google.com`、`有关短信的电子邮件通知`。
+
+`strict` 模式只看第 1、2 条（发件人/域名），误判最少。判定常量都在 `wrangler.toml` 的 `[vars]` 里，改完重新部署生效。
+
+例外：Gmail 转发地址验证邮件（`forwarding-noreply`，主题含 `Forwarding Confirmation` / `转发确认`）
+会被存下来，以便点开里面的确认链接——所以要先部署 Worker 和路由规则，再做 Gmail 转发验证。
+
+## 部署步骤
+
+### 前置条件
+
+- Node.js 18+、npm
+- Cloudflare 账号，域名已托管在 Cloudflare 且 Email Routing 已启用
+- 一个 API Token，需要的权限：Workers Scripts:Edit、Workers KV Storage:Edit、Pages:Edit、Email Routing:Edit、DNS:Edit、Zone:Read、Account:Read
+
+### 1. 改配置
+
+把 `wrangler.toml` 和 `public/index.html` 里的占位符换成你自己的值：
+
+- `INBOX_ADDRESS`：收件地址，如 `inbox@example.com`
+- `ALLOWED_ORIGIN`：前端域名，如 `https://mail.example.com,https://<your-pages-project>.pages.dev`（多个用逗号分隔）
+- `public/index.html` 顶部的 `CONFIG.WORKER_API`：先留空，部署 Worker 后再填
+
+### 2. 部署 Worker
+
+```bash
+npm install
+
+# 登录（二选一）：交互登录，或用环境变量 CLOUDFLARE_API_TOKEN
+npx wrangler login
+
+# 设置访问密钥（自己定一个强口令，不要写进任何文件，不要发在聊天里）
+npx wrangler secret put INBOX_TOKEN
+
+# 部署 Worker（KV 命名空间不填 id 时会自动创建并绑定）
+npx wrangler deploy
+```
+
+部署后 Worker 域名形如 `https://cf-inbox.<your-subdomain>.workers.dev`，
+如果返回 404（error code 1042），需要在 Worker 设置里启用 `*.workers.dev` 子域名。
+把这个域名填回 `public/index.html` 的 `CONFIG.WORKER_API`。
+
+### 3. 部署 Pages 前端
+
+```bash
+npx wrangler pages deploy public --project-name cf-inbox-pages
+```
+
+然后在 Pages 项目里绑定自定义域名（如 `mail.example.com`），并在 DNS 里加一条 CNAME
+指向 `<your-pages-project>.pages.dev`。
+
+### 4. 建 Email Routing 规则
+
+Cloudflare 控制台 → 域名 → Email Service → Email Routing → Routing Rules → Create：
+
+- 收件人：`inbox`，域名选你的域名
+- 动作：发送到 Worker，目标选 Worker `cf-inbox`
+- 同一地址不要建第二条同名规则
+
+### 5. Gmail 设置（每个源账号都要单独做一遍）
+
+必须用电脑浏览器打开 Gmail 网页版，手机 Gmail App 建不了筛选器、也加不了转发地址。
+
+1. **添加并验证转发地址**：右上角齿轮 → 查看全部设置 → “转发和 POP/IMAP” →
+   “添加转发地址”，填你的收件地址（如 `inbox@example.com`）→ 确认。
+   Gmail 会往该地址发一封验证邮件，它会出现在收件页里，点里面的确认链接。
+   注意验证链接有时效，收到后尽快点；做完一个账号再做下一个。
+2. **建筛选器**：点搜索框右边的筛选器图标，在“包含字词”一栏粘贴
+   `from:voice-noreply@google.com OR from:txt.voice.google.com`，点“创建筛选器”，
+   只勾选“转发给”并选择收件地址。不要勾删除、存档、标记已读等其他动作，
+   也不要用 Gmail 的“转发所有邮件”选项。
+   如果 Gmail 不接受这段写法，改成建两条筛选器：一条发件人填
+   `voice-noreply@google.com`，另一条填 `txt.voice.google.com`，其他设置相同。
+   **转发设置页里的“停用转发功能”要保持选中**，全局转发是关的，转发只靠筛选器。
+3. **逐个验证**：给该账号绑定的 GV 号码发一条短信，等 1–2 分钟，收件页里应出现
+   一封新的 GV 短信通知邮件，且能看到来源账号。再给该 Gmail 发一封普通邮件，
+   确认它不会出现在收件页里。
+
+### 6. 验证
+
+- `GET /api/health`：健康检查，不用鉴权，返回 `ok`、`gvOnly`、`droppedNonGv`（被丢弃的非 GV 邮件数）。
+- 打开收件页，在访问密钥框里填入 `INBOX_TOKEN`（只存在浏览器本地），应看到邮件列表。
+- 如果 GV 短信没出现：先看 `/api/health` 里的 `droppedNonGv` 是否增加了——
+  增加了说明邮件到了 Worker 但被判定为非 GV，需要核对判定常量；
+  没增加说明 Gmail 筛选器没转发，检查筛选器条件和转发地址是否已验证。
+
+## API 说明（Worker 提供）
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/health` | 健康检查：`ok`、`gvOnly`、`gvMatchMode`、`droppedNonGv`、鉴权状态。不用鉴权。 |
+| `GET /api/inbox?limit=50&cursor=0` | 邮件列表（最新在前），含 `total`、`unread`、`messages`、`nextCursor`。 |
+| `GET /api/message?id=...` | 单封全文（含 `text`、`html`、附件元数据、`sourceAccount` 来源账号）。 |
+| `POST /api/read?id=...` | 标为已读。 |
+| `POST /api/delete?id=...` | 删除（KV 记录 + 索引一起删，无法恢复）。 |
+
+除 `/api/health` 外，所有接口都要带请求头 `Authorization: Bearer <INBOX_TOKEN>`
+或 `X-Inbox-Token: <INBOX_TOKEN>`。跨域只允许 `ALLOWED_ORIGIN` 里的前端域名。
+
+KV 键：`msg:<id>` 单封邮件完整 JSON；`inbox:index` 摘要数组（最新在前，最多 500 封）；
+`meta:stats` 统计；`meta:dropped` 被丢弃的非 GV 邮件数。
+附件只存元数据（文件名、类型、大小），不存内容；正文单字段超过 20 万字符会被截断并标记。
+
+## 安全与隐私
+
+- `INBOX_TOKEN` 访问密钥绝不进代码或配置文件；前端密钥只存在本机浏览器 localStorage。
+- 附件内容不存 KV，只存元数据；被丢弃的非 GV 邮件不存内容，只记一个数字。
+- 收件页本身没有登录页，靠 `INBOX_TOKEN` 请求头鉴权；不要把带密钥的链接或截图发给别人。
+- 不要把你真实的 Gmail 地址、收件地址、域名写进公开仓库——先用占位符替换。

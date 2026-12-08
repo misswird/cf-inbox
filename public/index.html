@@ -1,0 +1,656 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <title>收件箱</title>
+    <style>
+      button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) { min-height: 2.25rem; }
+      body { padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)); }
+
+      :root {
+        --bg: #0e1116;
+        --panel: #151a22;
+        --panel-2: #1b212c;
+        --line: #262e3b;
+        --text: #e8ecf2;
+        --muted: #93a0b4;
+        --faint: #64728a;
+        --accent: #4f9cf9;
+        --accent-soft: rgba(79, 156, 249, 0.14);
+        --danger: #f26d6d;
+        --danger-soft: rgba(242, 109, 109, 0.12);
+        --ok: #57c98a;
+        --radius: 12px;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+          "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      button { font: inherit; cursor: pointer; }
+      input { font: inherit; }
+      :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+      .app { display: flex; flex-direction: column; height: 100dvh; }
+
+      /* ---------- header ---------- */
+      header {
+        flex: none;
+        padding: 14px 18px 12px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--line);
+      }
+      .head-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+      h1 { font-size: 20px; margin: 0; letter-spacing: 0.01em; }
+      .badge {
+        min-width: 24px; height: 24px; padding: 0 7px;
+        display: inline-flex; align-items: center; justify-content: center;
+        border-radius: 999px; background: var(--accent); color: #fff;
+        font-size: 13px; font-weight: 700; line-height: 1;
+      }
+      .badge.zero { background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); }
+      .addr { color: var(--muted); font-size: 14px; word-break: break-all; }
+      .head-spacer { flex: 1; }
+      .btn {
+        display: inline-flex; align-items: center; gap: 6px;
+        padding: 6px 14px; border-radius: 9px;
+        border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
+        font-size: 14px;
+      }
+      .btn:hover { border-color: var(--faint); }
+      .btn:disabled { opacity: 0.55; cursor: default; }
+      .btn svg { width: 15px; height: 15px; flex: none; }
+      .btn.spinning svg { animation: spin 0.8s linear infinite; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) { .btn.spinning svg { animation: none; } }
+      .note { margin-top: 6px; color: var(--faint); font-size: 13px; }
+      .note .dot { color: var(--ok); }
+
+      .toolbar {
+        display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px;
+      }
+      .field {
+        display: flex; align-items: center; gap: 8px;
+        background: var(--bg); border: 1px solid var(--line); border-radius: 9px;
+        padding: 0 12px; min-height: 40px;
+      }
+      .field:focus-within { border-color: var(--accent); }
+      .field svg { width: 16px; height: 16px; color: var(--faint); flex: none; }
+      .field label { color: var(--faint); font-size: 13px; white-space: nowrap; }
+      .field input {
+        flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text);
+        padding: 8px 0; outline: none;
+      }
+      .field input::placeholder { color: var(--faint); }
+      .search-field { flex: 2 1 220px; }
+      .token-field { flex: 1 1 200px; }
+      .token-state { font-size: 12px; color: var(--faint); white-space: nowrap; }
+      .token-state.set { color: var(--ok); }
+
+      /* ---------- layout ---------- */
+      .main { flex: 1; display: flex; min-height: 0; }
+      .list-pane {
+        width: 380px; flex: none; display: flex; flex-direction: column;
+        border-right: 1px solid var(--line); background: var(--panel);
+        min-height: 0;
+      }
+      .reader-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
+
+      .list-meta {
+        flex: none; padding: 10px 16px; border-bottom: 1px solid var(--line);
+        color: var(--muted); font-size: 13px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap;
+      }
+      .list-meta .updated { color: var(--faint); margin-left: auto; font-size: 12px; }
+      .error-bar {
+        flex: none; padding: 10px 16px; color: var(--danger);
+        background: var(--danger-soft); border-bottom: 1px solid var(--line);
+        font-size: 13.5px; word-break: break-word;
+      }
+      .error-bar[hidden] { display: none; }
+
+      .list { flex: 1; overflow-y: auto; min-height: 0; }
+      .msg {
+        display: block; width: 100%; text-align: left;
+        padding: 13px 16px; border: 0; border-bottom: 1px solid var(--line);
+        background: transparent; color: var(--text); position: relative;
+      }
+      .msg:hover { background: var(--panel-2); }
+      .msg.selected { background: var(--accent-soft); }
+      .msg-top { display: flex; align-items: baseline; gap: 8px; }
+      .unread-dot {
+        width: 8px; height: 8px; border-radius: 50%; background: var(--accent);
+        flex: none; align-self: center; visibility: hidden;
+      }
+      .msg.unread .unread-dot { visibility: visible; }
+      .msg-from {
+        flex: 1; min-width: 0; font-size: 14.5px; color: var(--muted);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      .msg.unread .msg-from { color: var(--text); font-weight: 650; }
+      .msg-date { flex: none; color: var(--faint); font-size: 12.5px; }
+      .msg-subject {
+        margin: 3px 0 0 16px; font-size: 15px; color: var(--muted);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      .msg.unread .msg-subject { color: var(--text); font-weight: 600; }
+      .msg-snippet {
+        margin: 2px 0 0 16px; color: var(--faint); font-size: 13.5px;
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+      }
+      .msg-attach { margin: 5px 0 0 16px; color: var(--faint); font-size: 12.5px; display: flex; align-items: center; gap: 5px; }
+      .msg-attach svg { width: 13px; height: 13px; }
+
+      .empty, .loading {
+        padding: 56px 28px; text-align: center; color: var(--muted);
+      }
+      .empty svg { width: 44px; height: 44px; color: var(--faint); margin-bottom: 14px; }
+      .empty .big { font-size: 17px; color: var(--text); margin: 0 0 6px; }
+      .empty p { margin: 0; font-size: 14px; }
+      .loading { color: var(--faint); font-size: 14px; }
+
+      /* ---------- reader ---------- */
+      .reader-scroll { flex: 1; overflow-y: auto; min-height: 0; }
+      .reader-empty {
+        height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center;
+        color: var(--faint); padding: 32px; text-align: center; gap: 10px;
+      }
+      .reader-empty svg { width: 46px; height: 46px; }
+      .reader-head { padding: 20px 26px 16px; border-bottom: 1px solid var(--line); }
+      .back-btn { display: none; margin-bottom: 14px; }
+      .reader-subject { font-size: 21px; line-height: 1.35; margin: 0 0 14px; word-break: break-word; }
+      .meta-grid { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 14px; }
+      .meta-grid dt { color: var(--faint); }
+      .meta-grid dd { margin: 0; color: var(--muted); word-break: break-all; }
+      .reader-actions { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+      .btn.danger { color: var(--danger); }
+      .btn.danger:hover { border-color: var(--danger); }
+      .btn.danger.confirm { background: var(--danger); border-color: var(--danger); color: #fff; }
+      .attachments { padding: 14px 26px; border-bottom: 1px solid var(--line); }
+      .attachments h2 { font-size: 13px; color: var(--faint); margin: 0 0 8px; font-weight: 600; }
+      .attachments ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+      .attachments li {
+        display: inline-flex; align-items: center; gap: 7px;
+        border: 1px solid var(--line); background: var(--panel); border-radius: 9px;
+        padding: 7px 12px; font-size: 13.5px; color: var(--muted);
+      }
+      .attachments svg { width: 14px; height: 14px; color: var(--faint); }
+      .attachments .size { color: var(--faint); font-size: 12.5px; }
+      .reader-body { padding: 22px 26px 40px; }
+      .reader-body pre {
+        margin: 0; white-space: pre-wrap; word-break: break-word;
+        font: 15px/1.7 inherit; color: var(--text);
+      }
+      .reader-body iframe {
+        width: 100%; min-height: 55dvh; border: 0; border-radius: var(--radius);
+        background: #fff;
+      }
+      .reader-error { padding: 22px 26px; color: var(--danger); font-size: 14.5px; word-break: break-word; }
+      .reader-loading { padding: 40px 26px; color: var(--faint); font-size: 14.5px; }
+
+      /* ---------- phone ---------- */
+      @media (max-width: 760px) {
+        header { padding: 12px 14px 10px; }
+        h1 { font-size: 19px; }
+        .toolbar { flex-direction: column; }
+        .search-field, .token-field { flex: none; width: 100%; }
+        .main { flex-direction: column; }
+        .list-pane { width: 100%; flex: 1; border-right: 0; }
+        .reader-pane { display: none; }
+        body.reading .list-pane { display: none; }
+        body.reading .reader-pane { display: flex; flex: 1; }
+        .back-btn { display: inline-flex; }
+        .reader-head, .reader-body, .attachments { padding-left: 16px; padding-right: 16px; }
+        .reader-subject { font-size: 19px; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <header>
+        <div class="head-row">
+          <h1>我的收件箱</h1>
+          <span class="badge zero" id="unreadBadge" title="未读数量未知">—</span>
+          <span class="addr" id="inboxAddress"></span>
+          <span class="head-spacer"></span>
+          <button class="btn" id="refreshBtn" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            刷新
+          </button>
+        </div>
+        <div class="note"><span class="dot">●</span> 仅显示 Google Voice 邮件</div>
+        <div class="toolbar">
+          <div class="field search-field">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="searchInput" type="search" placeholder="搜索发件人、主题或内容…" autocomplete="off" aria-label="搜索邮件" />
+          </div>
+          <div class="field token-field">
+            <label for="tokenInput">访问密钥</label>
+            <input id="tokenInput" type="password" placeholder="INBOX_TOKEN" autocomplete="off" spellcheck="false" />
+            <span class="token-state" id="tokenState">未设置</span>
+          </div>
+        </div>
+      </header>
+
+      <div class="main">
+        <section class="list-pane" aria-label="邮件列表">
+          <div class="list-meta">
+            <span id="countText">共 0 封</span>
+            <span class="updated" id="updatedText"></span>
+          </div>
+          <div class="error-bar" id="errorBar" role="alert" hidden></div>
+          <div class="list" id="list"></div>
+        </section>
+
+        <section class="reader-pane" aria-label="阅读区">
+          <div class="reader-scroll" id="reader">
+            <div class="reader-empty">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>
+              <div>点左侧一封邮件，在这里看全文</div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <script>
+      const CONFIG = { WORKER_API: "https://cf-inbox.<your-subdomain>.workers.dev", INBOX_ADDRESS: "inbox@example.com" };
+
+      var state = {
+        messages: [],
+        total: 0,
+        unread: 0,
+        loaded: false,
+        everLoaded: false,
+        lastError: "",
+        loading: false,
+        selectedId: null,
+        search: ""
+      };
+
+      var els = {
+        badge: document.getElementById("unreadBadge"),
+        address: document.getElementById("inboxAddress"),
+        refreshBtn: document.getElementById("refreshBtn"),
+        searchInput: document.getElementById("searchInput"),
+        tokenInput: document.getElementById("tokenInput"),
+        tokenState: document.getElementById("tokenState"),
+        countText: document.getElementById("countText"),
+        updatedText: document.getElementById("updatedText"),
+        errorBar: document.getElementById("errorBar"),
+        list: document.getElementById("list"),
+        reader: document.getElementById("reader")
+      };
+
+      els.address.textContent = CONFIG.INBOX_ADDRESS;
+
+      function getToken() {
+        try { return localStorage.getItem("INBOX_TOKEN") || ""; } catch (e) { return ""; }
+      }
+      function setToken(v) {
+        try {
+          if (v) localStorage.setItem("INBOX_TOKEN", v);
+          else localStorage.removeItem("INBOX_TOKEN");
+        } catch (e) { /* storage unavailable; token still applies this session via input */ }
+        updateTokenState();
+      }
+      function updateTokenState() {
+        var has = !!els.tokenInput.value.trim();
+        els.tokenState.textContent = has ? "已保存到本机" : "未设置";
+        els.tokenState.className = "token-state" + (has ? " set" : "");
+      }
+
+      function esc(s) {
+        return String(s == null ? "" : s)
+          .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+      }
+
+      function api(path, options) {
+        options = options || {};
+        var headers = {};
+        var token = els.tokenInput.value.trim() || getToken();
+        if (token) headers["Authorization"] = "Bearer " + token;
+        return fetch(CONFIG.WORKER_API + path, {
+          method: options.method || "GET",
+          headers: headers
+        }).then(function (res) {
+          return res.text().then(function (text) {
+            var data = null;
+            try { data = text ? JSON.parse(text) : null; } catch (e) { /* non-JSON */ }
+            if (!res.ok) {
+              var msg = (data && (data.error || data.message)) || text || res.statusText;
+              throw new Error("接口返回 " + res.status + (msg ? "：" + String(msg).slice(0, 200) : ""));
+            }
+            if (data && data.ok === false) {
+              throw new Error(data.error || data.message || "接口返回失败");
+            }
+            if (!data) throw new Error("接口没有返回有效数据");
+            return data;
+          });
+        }, function (err) {
+          throw new Error("连不上收件接口（" + CONFIG.WORKER_API + "）：" + (err && err.message ? err.message : err));
+        });
+      }
+
+      function fmtDate(m) {
+        var d = null;
+        if (m.timestamp) {
+          var ts = Number(m.timestamp);
+          if (ts > 0) d = new Date(ts < 1e12 ? ts * 1000 : ts);
+        }
+        if ((!d || isNaN(d)) && m.date) d = new Date(m.date);
+        if (!d || isNaN(d)) return m.date ? String(m.date) : "";
+        var now = new Date();
+        var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+        var hm = pad(d.getHours()) + ":" + pad(d.getMinutes());
+        if (d.toDateString() === now.toDateString()) return hm;
+        var yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
+        if (d.toDateString() === yesterday.toDateString()) return "昨天 " + hm;
+        if (d.getFullYear() === now.getFullYear())
+          return (d.getMonth() + 1) + "月" + d.getDate() + "日 " + hm;
+        return d.getFullYear() + "年" + (d.getMonth() + 1) + "月" + d.getDate() + "日";
+      }
+
+      function fmtFullDate(m) {
+        var d = null;
+        if (m.timestamp) {
+          var ts = Number(m.timestamp);
+          if (ts > 0) d = new Date(ts < 1e12 ? ts * 1000 : ts);
+        }
+        if ((!d || isNaN(d)) && m.date) d = new Date(m.date);
+        if (!d || isNaN(d)) return m.date ? String(m.date) : "";
+        var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+        return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
+          " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+      }
+
+      function fmtSize(n) {
+        n = Number(n);
+        if (!n || n <= 0) return "";
+        if (n < 1024) return n + " B";
+        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+        return (n / 1024 / 1024).toFixed(1) + " MB";
+      }
+
+      var clipSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
+
+      function filteredMessages() {
+        var q = state.search.trim().toLowerCase();
+        if (!q) return state.messages;
+        return state.messages.filter(function (m) {
+          return [m.from, m.subject, m.snippet].some(function (v) {
+            return v && String(v).toLowerCase().indexOf(q) !== -1;
+          });
+        });
+      }
+
+      function renderList() {
+        if (!state.everLoaded) {
+          els.badge.textContent = "—";
+          els.badge.className = "badge zero";
+          els.badge.title = "未读数量未知";
+        } else {
+          els.badge.textContent = state.unread;
+          els.badge.className = "badge" + (state.unread > 0 ? "" : " zero");
+          els.badge.title = state.unread > 0 ? state.unread + " 封未读" : "没有未读邮件";
+        }
+
+        var items = filteredMessages();
+        if (!state.everLoaded && state.lastError) {
+          els.countText.textContent = "邮件数量未知";
+        } else if (state.search.trim()) {
+          els.countText.textContent = "找到 " + items.length + " 封（共 " + state.total + " 封）";
+        } else {
+          els.countText.textContent = "共 " + state.total + " 封" +
+            (state.unread > 0 ? " · " + state.unread + " 封未读" : "");
+        }
+
+        if (!state.loaded && state.loading) {
+          els.list.innerHTML = '<div class="loading">正在加载邮件…</div>';
+          return;
+        }
+        if (state.messages.length === 0) {
+          var emptyIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>';
+          if (!state.everLoaded && state.lastError) {
+            els.list.innerHTML =
+              '<div class="empty">' + emptyIcon +
+              '<p class="big">暂时读不到邮件</p>' +
+              "<p>收件接口连通后会自动显示，每 15 秒刷新一次</p>" +
+              "</div>";
+          } else {
+            els.list.innerHTML =
+              '<div class="empty">' + emptyIcon +
+              '<p class="big">0 封</p>' +
+              "<p>还没有收到 Google Voice 邮件</p>" +
+              "</div>";
+          }
+          return;
+        }
+        if (items.length === 0) {
+          els.list.innerHTML =
+            '<div class="empty"><p class="big">没有找到</p>' +
+            "<p>没有发件人、主题或内容包含「" + esc(state.search.trim()) + "」的邮件</p></div>";
+          return;
+        }
+
+        els.list.innerHTML = items.map(function (m) {
+          var attach = (m.hasAttachments || m.attachmentCount > 0)
+            ? '<div class="msg-attach">' + clipSvg + (m.attachmentCount ? m.attachmentCount + " 个附件" : "有附件") + "</div>"
+            : "";
+          return '<button type="button" class="msg' + (m.unread ? " unread" : "") +
+            (String(m.id) === String(state.selectedId) ? " selected" : "") +
+            '" data-id="' + esc(m.id) + '">' +
+            '<span class="msg-top"><span class="unread-dot"></span>' +
+            '<span class="msg-from">' + esc(m.from || "（未知发件人）") + "</span>" +
+            '<span class="msg-date">' + esc(fmtDate(m)) + "</span></span>" +
+            '<span class="msg-subject" style="display:block">' + esc(m.subject || "（无主题）") + "</span>" +
+            (m.snippet ? '<span class="msg-snippet" style="display:-webkit-box">' + esc(m.snippet) + "</span>" : "") +
+            attach +
+            "</button>";
+        }).join("");
+
+        var nodes = els.list.querySelectorAll(".msg");
+        for (var i = 0; i < nodes.length; i++) {
+          nodes[i].addEventListener("click", function () { openMessage(this.getAttribute("data-id")); });
+        }
+      }
+
+      function showError(msg) {
+        els.errorBar.textContent = "加载失败：" + msg;
+        els.errorBar.hidden = false;
+      }
+      function clearError() {
+        els.errorBar.hidden = true;
+        els.errorBar.textContent = "";
+      }
+
+      function loadInbox() {
+        if (state.loading) return Promise.resolve();
+        state.loading = true;
+        els.refreshBtn.disabled = true;
+        els.refreshBtn.classList.add("spinning");
+        if (!state.loaded) renderList();
+        return api("/api/inbox?limit=100").then(function (data) {
+          state.messages = Array.isArray(data.messages) ? data.messages : [];
+          state.total = typeof data.total === "number" ? data.total : state.messages.length;
+          state.unread = typeof data.unread === "number"
+            ? data.unread
+            : state.messages.filter(function (m) { return m.unread; }).length;
+          state.loaded = true;
+          state.everLoaded = true;
+          state.lastError = "";
+          clearError();
+          var now = new Date();
+          var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+          els.updatedText.textContent = "更新于 " + pad(now.getHours()) + ":" + pad(now.getMinutes()) + ":" + pad(now.getSeconds());
+          renderList();
+        }).catch(function (err) {
+          state.loaded = true;
+          state.lastError = err.message || String(err);
+          showError(state.lastError);
+          renderList();
+        }).then(function () {
+          state.loading = false;
+          els.refreshBtn.disabled = false;
+          els.refreshBtn.classList.remove("spinning");
+        });
+      }
+
+      function backToList() {
+        document.body.classList.remove("reading");
+      }
+
+      function renderReaderShell(innerHtml) {
+        els.reader.innerHTML = innerHtml;
+        els.reader.scrollTop = 0;
+        var back = els.reader.querySelector(".back-btn");
+        if (back) back.addEventListener("click", backToList);
+      }
+
+      var backBtnHtml =
+        '<button type="button" class="btn back-btn">' +
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>' +
+        "返回列表</button>";
+
+      function openMessage(id) {
+        state.selectedId = id;
+        renderList();
+        document.body.classList.add("reading");
+        renderReaderShell('<div class="reader-head">' + backBtnHtml +
+          '<div class="reader-loading" style="padding:0">正在打开邮件…</div></div>');
+
+        api("/api/message?id=" + encodeURIComponent(id)).then(function (data) {
+          var m = data.message || {};
+          renderMessage(m);
+          // 打开即标为已读
+          var local = state.messages.filter(function (x) { return String(x.id) === String(id); })[0];
+          if (!local || local.unread || m.unread) {
+            api("/api/read?id=" + encodeURIComponent(id), { method: "POST" }).then(function () {
+              if (local && local.unread) {
+                local.unread = false;
+                state.unread = Math.max(0, state.unread - 1);
+                renderList();
+              }
+            }).catch(function (err) {
+              showError("标为已读失败：" + (err.message || err));
+            });
+          }
+        }).catch(function (err) {
+          renderReaderShell('<div class="reader-head">' + backBtnHtml + "</div>" +
+            '<div class="reader-error">打开邮件失败：' + esc(err.message || String(err)) + "</div>");
+        });
+      }
+
+      function renderMessage(m) {
+        var attachHtml = "";
+        if (Array.isArray(m.attachments) && m.attachments.length) {
+          attachHtml = '<div class="attachments"><h2>附件（' + m.attachments.length + '）</h2><ul>' +
+            m.attachments.map(function (a) {
+              var size = fmtSize(a.size);
+              return "<li>" + clipSvg + esc(a.filename || "附件") +
+                (size ? ' <span class="size">' + esc(size) + "</span>" : "") + "</li>";
+            }).join("") + "</ul></div>";
+        }
+
+        var bodyHtml;
+        if (m.html) {
+          bodyHtml = '<iframe title="邮件正文" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc="' +
+            esc(m.html) + '"></iframe>';
+        } else {
+          bodyHtml = "<pre>" + esc(m.text || m.snippet || "（这封邮件没有正文）") + "</pre>";
+        }
+
+        renderReaderShell(
+          '<div class="reader-head">' + backBtnHtml +
+          '<h2 class="reader-subject">' + esc(m.subject || "（无主题）") + "</h2>" +
+          '<dl class="meta-grid">' +
+          "<dt>发件人</dt><dd>" + esc(m.from || "（未知发件人）") + "</dd>" +
+          "<dt>收件人</dt><dd>" + esc(m.to || CONFIG.INBOX_ADDRESS) + "</dd>" +
+          "<dt>日期</dt><dd>" + esc(fmtFullDate(m)) + "</dd>" +
+          "</dl>" +
+          '<div class="reader-actions">' +
+          '<button type="button" class="btn danger" id="deleteBtn">删除这封邮件</button>' +
+          "</div></div>" +
+          attachHtml +
+          '<div class="reader-body">' + bodyHtml + "</div>"
+        );
+
+        var delBtn = document.getElementById("deleteBtn");
+        var armed = false, armTimer = null;
+        delBtn.addEventListener("click", function () {
+          if (!armed) {
+            armed = true;
+            delBtn.textContent = "确认删除？再点一次";
+            delBtn.classList.add("confirm");
+            armTimer = setTimeout(function () {
+              armed = false;
+              delBtn.textContent = "删除这封邮件";
+              delBtn.classList.remove("confirm");
+            }, 4000);
+            return;
+          }
+          clearTimeout(armTimer);
+          delBtn.disabled = true;
+          delBtn.textContent = "正在删除…";
+          deleteMessage(m.id);
+        });
+      }
+
+      function deleteMessage(id) {
+        api("/api/delete?id=" + encodeURIComponent(id), { method: "POST" }).then(function () {
+          var local = state.messages.filter(function (x) { return String(x.id) === String(id); })[0];
+          state.messages = state.messages.filter(function (x) { return String(x.id) !== String(id); });
+          state.total = Math.max(0, state.total - 1);
+          if (local && local.unread) state.unread = Math.max(0, state.unread - 1);
+          if (String(state.selectedId) === String(id)) state.selectedId = null;
+          clearError();
+          renderList();
+          backToList();
+          renderReaderShell(
+            '<div class="reader-empty">' +
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>' +
+            "<div>已删除。点左侧一封邮件，在这里看全文</div></div>"
+          );
+        }).catch(function (err) {
+          showError("删除失败：" + (err.message || err));
+          var delBtn = document.getElementById("deleteBtn");
+          if (delBtn) {
+            delBtn.disabled = false;
+            delBtn.textContent = "删除这封邮件";
+            delBtn.classList.remove("confirm");
+          }
+        });
+      }
+
+      /* ---------- events ---------- */
+      els.refreshBtn.addEventListener("click", loadInbox);
+
+      els.searchInput.addEventListener("input", function () {
+        state.search = els.searchInput.value;
+        renderList();
+      });
+
+      var tokenTimer = null;
+      els.tokenInput.addEventListener("input", function () {
+        setToken(els.tokenInput.value.trim());
+        clearTimeout(tokenTimer);
+        tokenTimer = setTimeout(loadInbox, 600);
+      });
+
+      /* ---------- init ---------- */
+      els.tokenInput.value = getToken();
+      updateTokenState();
+      renderList();
+      loadInbox();
+      setInterval(loadInbox, 15000);
+    </script>
+  </body>
+</html>
