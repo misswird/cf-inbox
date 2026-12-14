@@ -173,6 +173,5 @@ KV 键：`msg:<id>` 单封邮件完整 JSON；`inbox:index` 摘要数组（最�
 
 # 觉得有用的，点个赞吧😘
 
-## 星星增长
 
 [![Star History Chart](https://api.star-history.com/svg?repos=misswird/cf-inbox&type=Date)](https://star-history.com/#misswird/cf-inbox&Date)
