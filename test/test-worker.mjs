@@ -5,17 +5,20 @@
 // 运行：node --test test/test-worker.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import worker, { parseEmail, isGoogleVoiceEmail } from "../src/worker.js";
+import worker, { parseEmail, isGoogleVoiceEmail, cleanupExpired, storedAtOf } from "../src/worker.js";
 
 // ---- 模拟 KV（实现 Worker 用到的 get/put/delete/list 子集）----
 class MockKV {
-  constructor() { this.map = new Map(); }
+  constructor() { this.map = new Map(); this.putOptions = new Map(); }
   async get(key, type) {
     const v = this.map.get(key);
     if (v === undefined) return null;
     return type === "json" ? JSON.parse(v) : v;
   }
-  async put(key, value) { this.map.set(key, typeof value === "string" ? value : JSON.stringify(value)); }
+  async put(key, value, options) {
+    this.map.set(key, typeof value === "string" ? value : JSON.stringify(value));
+    this.putOptions.set(key, options || null);
+  }
   async delete(key) { this.map.delete(key); }
   async list({ prefix = "", limit = 1000 } = {}) {
     const keys = [...this.map.keys()].filter((k) => k.startsWith(prefix)).sort()
@@ -63,7 +66,7 @@ function mockMessage({ from, headerTo, subject, date, rawText }) {
 const GV_VOICEMAIL_RAW = [
   "From: Google Voice <voice-noreply@google.com>",
   "To: user1@example.com",
-  "Subject: New voicemail from (520) 848-9662",
+  "Subject: New voicemail from (555) 010-0001",
   "Date: Mon, 07 Dec 2026 10:00:00 +0000",
   "Message-ID: <gv-voicemail-001@google.com>",
   "Content-Type: multipart/alternative; boundary=\"BOUNDARY123\"",
@@ -84,7 +87,7 @@ const GV_VOICEMAIL_RAW = [
 ].join("\r\n");
 
 const GV_SMS_RAW = [
-  "From: 15551234567@txt.voice.google.com",
+  "From: 15550100002@txt.voice.google.com",
   "To: user2@example.com",
   "Subject: New text message from (555) 123-4567",
   "Date: Mon, 07 Dec 2026 10:05:00 +0000",
@@ -123,8 +126,8 @@ const VERIFY_RAW = [
 async function seedInbox() {
   const kv = new MockKV();
   const env = makeEnv(kv);
-  const m1 = mockMessage({ from: "Google Voice <voice-noreply@google.com>", headerTo: "user1@example.com", subject: "New voicemail from (520) 848-9662", date: "Mon, 07 Dec 2026 10:00:00 +0000", rawText: GV_VOICEMAIL_RAW });
-  const m2 = mockMessage({ from: "15551234567@txt.voice.google.com", headerTo: "user2@example.com", subject: "New text message from (555) 123-4567", date: "Mon, 07 Dec 2026 10:05:00 +0000", rawText: GV_SMS_RAW });
+  const m1 = mockMessage({ from: "Google Voice <voice-noreply@google.com>", headerTo: "user1@example.com", subject: "New voicemail from (555) 010-0001", date: "Mon, 07 Dec 2026 10:00:00 +0000", rawText: GV_VOICEMAIL_RAW });
+  const m2 = mockMessage({ from: "15550100002@txt.voice.google.com", headerTo: "user2@example.com", subject: "New text message from (555) 123-4567", date: "Mon, 07 Dec 2026 10:05:00 +0000", rawText: GV_SMS_RAW });
   const m3 = mockMessage({ from: "Weekly Deals <newsletter@example.com>", headerTo: "user1@example.com", subject: "本周优惠：全场 8 折", date: "Mon, 07 Dec 2026 10:10:00 +0000", rawText: NON_GV_RAW });
   const m4 = mockMessage({ from: "Gmail Team <forwarding-noreply@google.com>", headerTo: "user1@example.com", subject: "Gmail Forwarding Confirmation", date: "Mon, 07 Dec 2026 09:00:00 +0000", rawText: VERIFY_RAW });
   await worker.email(m1, env, {});
@@ -136,7 +139,7 @@ async function seedInbox() {
 
 test("parseEmail：解析 multipart 语音留言（文本+HTML+链接）", () => {
   const p = parseEmail(GV_VOICEMAIL_RAW);
-  assert.equal(p.subject, "New voicemail from (520) 848-9662");
+  assert.equal(p.subject, "New voicemail from (555) 010-0001");
   assert.match(p.from, /voice-noreply@google\.com/);
   assert.match(p.text, /test voicemail transcript/);
   assert.match(p.html, /voice\.google\.com\/voicemail/);
@@ -163,7 +166,7 @@ test("email()：只存 GV 邮件，非 GV 丢弃只计数，验证邮件例外�
   assert.equal(index.filter((m) => m.unread).length, 3);
   // 来源账号区分：语音留言来自 user1，短信来自 user2
   const bySubject = Object.fromEntries(index.map((m) => [m.subject, m]));
-  assert.equal(bySubject["New voicemail from (520) 848-9662"].sourceAccount, "user1@example.com");
+  assert.equal(bySubject["New voicemail from (555) 010-0001"].sourceAccount, "user1@example.com");
   assert.equal(bySubject["New text message from (555) 123-4567"].sourceAccount, "user2@example.com");
   // 非 GV 被丢弃且只记数
   const dropped = await kv.get("meta:dropped", "json");
@@ -215,4 +218,112 @@ test("fetch()：health / inbox / 全文 / 标已读 / 未授权 401", async () =
   const missing = await worker.fetch(
     new Request("http://localhost/api/message?id=does-not-exist", { headers: auth }), env, {});
   assert.equal(missing.status, 404);
+});
+
+// ---- 7 天自动清理（2026-12-24 新增）----
+const DAY = 24 * 60 * 60 * 1000;
+function seedEntry(kv, { id, ageDays, now, withReceivedAt = true }) {
+  const stored = now - ageDays * DAY;
+  const entry = { id, subject: "s-" + id, timestamp: stored, unread: true };
+  if (withReceivedAt) entry.receivedAt = new Date(stored).toISOString();
+  kv.map.set("msg:" + id, JSON.stringify({ ...entry, text: "body" }));
+  return entry;
+}
+
+test("cleanupExpired：删满 7 天的，留未满的与无日期的，索引全文一起删", async () => {
+  const kv = new MockKV();
+  const env = makeEnv(kv);
+  const now = Date.now();
+  const oldId = (now - 8 * DAY).toString(36) + "-oldtest1";
+  const freshId = (now - 1 * DAY).toString(36) + "-freshtst";
+  const edgeId = (now - 7 * DAY + 60000).toString(36) + "-edgetest"; // 差 1 分钟满 7 天
+  const index = [
+    seedEntry(kv, { id: freshId, ageDays: 1, now }),
+    seedEntry(kv, { id: edgeId, ageDays: 7, now: now + 60000 }),
+    // 旧摘要无 receivedAt：靠 id 内嵌存入时间判定
+    seedEntry(kv, { id: oldId, ageDays: 8, now, withReceivedAt: false }),
+    { id: "undated-entry", subject: "无日期", unread: false },
+  ];
+  kv.map.set("msg:undated-entry", JSON.stringify({ id: "undated-entry" }));
+  kv.map.set("inbox:index", JSON.stringify(index));
+  const r = await cleanupExpired(env, { now });
+  assert.equal(r.deleted, 1);
+  assert.equal(r.remaining, 3);
+  assert.equal(await kv.get("msg:" + oldId), null, "满 7 天全文应删除");
+  assert.ok(await kv.get("msg:" + freshId), "未满 7 天应保留");
+  assert.ok(await kv.get("msg:" + edgeId), "差 1 分钟满 7 天应保留");
+  assert.ok(await kv.get("msg:undated-entry"), "无日期不盲删");
+  const after = await kv.get("inbox:index", "json");
+  assert.equal(after.length, 3);
+  assert.ok(!after.some((m) => m.id === oldId));
+  const stats = await kv.get("meta:stats", "json");
+  assert.equal(stats.total, 3);
+  // 再跑一次无过期项：不重复删、不报错
+  const r2 = await cleanupExpired(env, { now });
+  assert.equal(r2.deleted, 0);
+});
+
+test("cleanupExpired scanOrphans：删不在索引且满 7 天的孤儿全文", async () => {
+  const kv = new MockKV();
+  const env = makeEnv(kv);
+  const now = Date.now();
+  const orphanOld = (now - 10 * DAY).toString(36) + "-orphanold";
+  const orphanFresh = (now - 2 * DAY).toString(36) + "-orphanfr";
+  kv.map.set("msg:" + orphanOld, "{}");
+  kv.map.set("msg:" + orphanFresh, "{}");
+  kv.map.set("inbox:index", "[]");
+  const r = await cleanupExpired(env, { now, scanOrphans: true });
+  assert.equal(r.orphansDeleted, 1);
+  assert.equal(await kv.get("msg:" + orphanOld), null);
+  assert.ok(await kv.get("msg:" + orphanFresh));
+});
+
+test("storedAtOf：receivedAt 优先，id 内嵌次之，timestamp 兜底，无效返回 null", () => {
+  const now = Date.now();
+  assert.equal(storedAtOf({ receivedAt: new Date(now).toISOString(), id: "x" }), now);
+  assert.equal(storedAtOf({ id: now.toString(36) + "-abc" }), now);
+  assert.equal(storedAtOf({ id: "undated", timestamp: 1234567890000 }), 1234567890000);
+  assert.equal(storedAtOf({ id: "undated" }), null);
+  assert.equal(storedAtOf(null), null);
+});
+
+test("email() 新邮件带 7 天 TTL；标已读重写不重置保留期", async () => {
+  const { kv, env } = await seedInbox();
+  const index = await kv.get("inbox:index", "json");
+  assert.equal(index.length, 3);
+  for (const m of index) {
+    assert.equal(kv.putOptions.get("msg:" + m.id)?.expirationTtl, 604800, "新邮件 TTL 应为 7 天");
+    assert.ok(m.receivedAt, "摘要应带 receivedAt");
+  }
+  // 把一封改成 6 天前存入，再标已读：TTL 应只剩约 1 天
+  const target = index[0];
+  const rec = await kv.get("msg:" + target.id, "json");
+  rec.receivedAt = new Date(Date.now() - 6 * DAY).toISOString();
+  kv.map.set("msg:" + target.id, JSON.stringify(rec));
+  const auth = { Authorization: "Bearer test-token-123" };
+  const res = await worker.fetch(
+    new Request(`http://localhost/api/read?id=${target.id}`, { method: "POST", headers: auth }), env, {});
+  assert.equal((await res.json()).ok, true);
+  const ttl = kv.putOptions.get("msg:" + target.id)?.expirationTtl;
+  assert.ok(ttl > 0.9 * 86400 && ttl <= 86400, `剩余 TTL 应约 1 天，实际 ${ttl}`);
+});
+
+test("fetch /api/inbox 顺带清理满 7 天存量；scheduled 入口可跑", async () => {
+  const kv = new MockKV();
+  const env = makeEnv(kv);
+  const now = Date.now();
+  const oldId = (now - 9 * DAY).toString(36) + "-inboxold";
+  const freshId = (now - 3600000).toString(36) + "-inboxfrs";
+  kv.map.set("inbox:index", JSON.stringify([
+    seedEntry(kv, { id: freshId, ageDays: 0, now: now - 3600000 }),
+    seedEntry(kv, { id: oldId, ageDays: 9, now }),
+  ]));
+  const auth = { Authorization: "Bearer test-token-123" };
+  const inbox = await (await worker.fetch(
+    new Request("http://localhost/api/inbox", { headers: auth }), env, {})).json();
+  assert.equal(inbox.total, 1);
+  assert.equal(inbox.messages[0].id, freshId);
+  assert.equal(await kv.get("msg:" + oldId), null);
+  await worker.scheduled({}, env, {}); // cron 入口不报错
+  assert.ok(await kv.get("msg:" + freshId));
 });

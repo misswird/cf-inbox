@@ -27,6 +27,13 @@
 //   msg:<id>      单封邮件完整 JSON（元数据 + 纯文本 + HTML 正文 + 附件元数据）
 //   inbox:index   邮件摘要数组（最新在前，最多保留 500 封）
 //   meta:stats    统计 { total, unread, updatedAt }
+// 保留期（Ella 2026-12-24 要求）：邮件存入满 7 天自动清理。
+//   ① 新邮件写入时带 KV expirationTtl=604800，满 7 天由 KV 自动过期；
+//   ② 存量邮件（无 TTL）由 cleanupExpired 按存入时间删除：每天 cron 一次，
+//      收新邮件与打开收件箱时也顺带清理，索引与全文一起删；
+//   ③ 存入时间取 receivedAt，旧摘要无此字段时用 id 前缀内嵌的存入毫秒
+//      （makeId 生成，实测与 receivedAt 完全一致），再不行用 timestamp；
+//      三者都无法判定的不删（不盲删无日期数据）。
 // 注意：附件只存元数据（文件名、类型、大小），不存内容。KV 单个值上限 25 MB，
 // 正文过长会被截断并标记 truncated。需要下载附件请后续接 R2。
 
@@ -44,7 +51,7 @@
 //   Date 2026-11-02，正文含 voice.google.com 链接与短信通知说明，
 //   In-Reply-To / References 含 txt.voice.google.com。
 //   语音留言通知：From 含 voice-noreply@google.com，
-//     主题如 "New voicemail from (520) 848-9662" / "New voicemail"，
+//     主题如 "New voicemail from (555) 010-0001" / "New voicemail"，
 //     正文含转录文本 + 链接 https://voice.google.com/voicemail...
 //   短信通知：发件人形如 <号码>@txt.voice.google.com，
 //     主题如 "New text message from ..." / “收到来自 … 的新短信”。
@@ -64,6 +71,8 @@ const STATS_KEY = "meta:stats";
 const MSG_PREFIX = "msg:";
 const MAX_INDEX = 500;
 const MAX_BODY_CHARS = 200000; // 正文单字段截断上限（字符数）
+const RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // 历史消息保留 7 天
+const RETENTION_TTL_SEC = 7 * 24 * 60 * 60; // 604800，KV expirationTtl
 
 // ---------------------------------------------------------------------------
 // 工具
@@ -310,6 +319,62 @@ async function writeStats(env, index) {
   }));
 }
 
+// 一封邮件的存入时间（毫秒）。优先 receivedAt；旧摘要没有该字段时，
+// id 前缀就是 makeId() 写入时的 Date.now()（36 进制），实测与
+// receivedAt 完全一致；最后才用邮件 Date 的 timestamp。都判定不了返回 null。
+export function storedAtOf(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  if (entry.receivedAt) {
+    const t = Date.parse(entry.receivedAt);
+    if (Number.isFinite(t)) return t;
+  }
+  if (typeof entry.id === "string") {
+    const ms = parseInt(entry.id.split("-")[0], 36);
+    // 合理范围（2020–2100）外不采信，避免误判任意字符串
+    if (Number.isFinite(ms) && ms > 1577836800000 && ms < 4102444800000) return ms;
+  }
+  if (typeof entry.timestamp === "number" && Number.isFinite(entry.timestamp)) return entry.timestamp;
+  return null;
+}
+
+function isExpired(entry, now) {
+  const storedAt = storedAtOf(entry);
+  return storedAt !== null && now - storedAt >= RETENTION_MS;
+}
+
+// 清理存满 7 天的历史消息：索引条目与 msg: 全文一起删。
+// scanOrphans=true 时再扫一遍 msg: 键，删掉不在索引里且已满 7 天的孤儿
+// （索引超 500 截断等情况下全文会残留）；cron 与收新邮件时开启，
+// 收件箱轮询时关闭，避免每 15 秒 list 一次。无过期项时不写 KV。
+export async function cleanupExpired(env, { now = Date.now(), scanOrphans = false } = {}) {
+  const index = await readIndex(env);
+  const expired = index.filter((m) => isExpired(m, now));
+  let kept = index;
+  if (expired.length > 0) {
+    kept = index.filter((m) => !isExpired(m, now));
+    for (const m of expired) await env.INBOX_KV.delete(MSG_PREFIX + m.id);
+    await writeIndex(env, kept);
+    await writeStats(env, kept);
+  }
+  let orphansDeleted = 0;
+  if (scanOrphans) {
+    const inIndex = new Set(kept.map((m) => m.id));
+    let cursor;
+    do {
+      const page = await env.INBOX_KV.list({ prefix: MSG_PREFIX, limit: 1000, cursor });
+      for (const key of page.keys) {
+        const id = key.name.slice(MSG_PREFIX.length);
+        if (!inIndex.has(id) && isExpired({ id }, now)) {
+          await env.INBOX_KV.delete(key.name);
+          orphansDeleted++;
+        }
+      }
+      cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor);
+  }
+  return { deleted: expired.length, orphansDeleted, remaining: kept.length, index: kept };
+}
+
 function gvList(envValue, defaults) {
   if (envValue === undefined || envValue === "") return defaults;
   return envValue.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
@@ -339,6 +404,26 @@ export function isGoogleVoiceEmail(parsed, env, envelopeFrom = "") {
     if (bodyMarkers.some((mk) => body.includes(mk))) matched.push("正文含 voice.google.com 链接");
   }
   return { isGV: matched.length > 0, matched };
+}
+
+// pp.ua 验证码/激活邮件（Ella 2026-12-12 要求与 GV 一起进同一收件页）：
+// 发件域名为 nic.ua / drs.ua / pp.ua（含子域），或主题/正文同时含 pp.ua
+// 与验证码/激活类关键词，才放行；其他邮件仍丢弃。
+export function isPpUaEmail(parsed, envelopeFrom = "") {
+  const fromRaw = (parsed.from || envelopeFrom || "").toLowerCase();
+  const fromAddr = (fromRaw.match(/[\w.+-]+@[\w.-]+/) || [""])[0];
+  const fromDomain = fromAddr.split("@")[1] || "";
+  const matched = [];
+  if (["nic.ua", "drs.ua", "pp.ua"].some((d) => fromDomain === d || fromDomain.endsWith("." + d))) {
+    matched.push("pp.ua 发件域名 " + fromDomain);
+  }
+  const subject = (parsed.subject || "").toLowerCase();
+  const body = ((parsed.text || "") + "\n" + (parsed.html || "")).toLowerCase();
+  const kw = ["activation", "verification", "verify", "code", "验证码", "激活", "驗證碼", "啟用"];
+  if ((subject.includes("pp.ua") || body.includes("pp.ua")) && kw.some((k) => subject.includes(k) || body.includes(k))) {
+    matched.push("pp.ua 验证码/激活关键词");
+  }
+  return { isPpUa: matched.length > 0, matched };
 }
 
 // 非 GV 邮件被丢弃时只记一个数字（不存邮件内容），用于排查“为什么没收到”。
@@ -373,6 +458,7 @@ function summaryOf(record) {
     attachmentCount: record.attachments.length, unread: record.unread,
     gvMatched: record.gvMatched || [],
     sourceAccount: record.sourceAccount || record.to || "",
+    receivedAt: record.receivedAt || "",
   };
 }
 
@@ -380,7 +466,7 @@ function summaryOf(record) {
 // 邮件接收：Email Workers 入口
 // ---------------------------------------------------------------------------
 
-async function handleEmail(message, env) {
+async function handleEmail(message, env, ctx) {
   const inboxAddress = (env.INBOX_ADDRESS || "inbox@example.com").toLowerCase();
   const to = (message.to || "").toLowerCase();
   const localPart = inboxAddress.split("@")[0];
@@ -404,6 +490,10 @@ async function handleEmail(message, env) {
   let gvCheck = { isGV: true, matched: [] };
   if (gvOnly) {
     gvCheck = isGoogleVoiceEmail(parsed, env, message.from);
+    if (!gvCheck.isGV) {
+      const ppCheck = isPpUaEmail(parsed, message.from);
+      if (ppCheck.isPpUa) gvCheck = { isGV: true, matched: ppCheck.matched };
+    }
     if (!gvCheck.isGV) {
       // 例外：Gmail 转发地址验证邮件照常存入（见 isSetupVerificationEmail），
       // 否则验证链接永远点不到；其他非 GV 邮件直接丢弃。
@@ -438,7 +528,8 @@ async function handleEmail(message, env) {
     sourceAccount: parsed.to || "",
     receivedAt: new Date().toISOString(),
   };
-  await env.INBOX_KV.put(MSG_PREFIX + record.id, JSON.stringify(record));
+  // 带 7 天 TTL：满 7 天 KV 自动过期删除全文；索引条目由 cleanupExpired 同步移除
+  await env.INBOX_KV.put(MSG_PREFIX + record.id, JSON.stringify(record), { expirationTtl: RETENTION_TTL_SEC });
   const index = await readIndex(env);
   // 同一 Message-ID 去重（Gmail 转发偶尔会重发）
   if (record.messageId && index.some((m) => m.messageId === record.messageId)) {
@@ -448,6 +539,10 @@ async function handleEmail(message, env) {
   index.unshift(summaryOf(record));
   await writeIndex(env, index);
   await writeStats(env, index);
+  // 顺带清理满 7 天的存量（后台执行，不拖慢收信；失败不影响本封已存入）
+  const cleanup = cleanupExpired(env, { scanOrphans: true }).catch((err) =>
+    console.log(`7 天清理失败：${err && err.message ? err.message : err}`));
+  if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(cleanup); else await cleanup;
 
   // —— 可选分发（方案 B，默认关闭）——
   // 若设置了 FORWARD_TO（多个地址用逗号分隔），把这封 GV 邮件再转发给其余
@@ -485,6 +580,7 @@ async function handleFetch(request, env) {
       gvOnly: (env.GV_ONLY || "true").toLowerCase() !== "false",
       gvMatchMode: (env.GV_MATCH_MODE || "standard").toLowerCase(),
       droppedNonGv: dropped && typeof dropped.droppedNonGv === "number" ? dropped.droppedNonGv : 0,
+      retentionDays: 7,
       forwardToCount: (env.FORWARD_TO || "").split(",").map((s) => s.trim()).filter(Boolean).length,
     }, 200, request, env);
   }
@@ -497,7 +593,8 @@ async function handleFetch(request, env) {
   if (path === "/api/inbox" && request.method === "GET") {
     const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") || "50", 10) || 50, 1), 100);
     const cursor = Math.max(parseInt(url.searchParams.get("cursor") || "0", 10) || 0, 0);
-    const index = await readIndex(env);
+    // 打开收件箱时顺带清掉满 7 天的（无过期项时不写 KV，轮询无额外开销）
+    const { index } = await cleanupExpired(env);
     const page = index.slice(cursor, cursor + limit);
     const nextCursor = cursor + page.length < index.length ? String(cursor + page.length) : null;
     const dropped = await env.INBOX_KV.get("meta:dropped", "json");
@@ -515,6 +612,10 @@ async function handleFetch(request, env) {
     if (!id) return jsonResponse({ ok: false, error: "缺少 id 参数" }, 400, request, env);
     const record = await env.INBOX_KV.get(MSG_PREFIX + id, "json");
     if (!record) return jsonResponse({ ok: false, error: "找不到这封邮件" }, 404, request, env);
+    if (isExpired(record, Date.now())) {
+      await cleanupExpired(env);
+      return jsonResponse({ ok: false, error: "这封邮件已满 7 天，已自动清理" }, 404, request, env);
+    }
     return jsonResponse({ ok: true, message: record }, 200, request, env);
   }
 
@@ -525,7 +626,19 @@ async function handleFetch(request, env) {
     if (!record) return jsonResponse({ ok: false, error: "找不到这封邮件" }, 404, request, env);
     if (record.unread) {
       record.unread = false;
-      await env.INBOX_KV.put(MSG_PREFIX + id, JSON.stringify(record));
+      // 重写全文时按剩余保留期设 TTL，不能把 7 天重新起算
+      const storedAt = storedAtOf(record);
+      const remainingSec = storedAt === null ? RETENTION_TTL_SEC
+        : Math.floor((storedAt + RETENTION_MS - Date.now()) / 1000);
+      if (remainingSec < 60) {
+        // 已满 7 天（或 KV TTL 最小值 60 秒内）：直接清理这封
+        await env.INBOX_KV.delete(MSG_PREFIX + id);
+        const index = (await readIndex(env)).filter((m) => m.id !== id);
+        await writeIndex(env, index);
+        await writeStats(env, index);
+        return jsonResponse({ ok: true, expired: true }, 200, request, env);
+      }
+      await env.INBOX_KV.put(MSG_PREFIX + id, JSON.stringify(record), { expirationTtl: remainingSec });
       const index = await readIndex(env);
       const item = index.find((m) => m.id === id);
       if (item) item.unread = false;
@@ -565,7 +678,12 @@ export default {
     }
   },
   async email(message, env, ctx) {
-    await handleEmail(message, env);
+    await handleEmail(message, env, ctx);
+  },
+  // 每日 cron（UTC 03:17）：清理满 7 天的历史消息，含孤儿全文
+  async scheduled(event, env, ctx) {
+    const result = await cleanupExpired(env, { scanOrphans: true });
+    console.log(`7 天清理：删除 ${result.deleted} 封，孤儿 ${result.orphansDeleted}，剩余 ${result.remaining}`);
   },
 };
 

@@ -139,7 +139,7 @@ Cloudflare 控制台 → 域名 → Email Service → Email Routing → Routing 
 
 ### 6. 验证
 
-- `GET /api/health`：健康检查，不用鉴权，返回 `ok`、`gvOnly`、`droppedNonGv`（被丢弃的非 GV 邮件数）。
+- `GET /api/health`：健康检查，不用鉴权，返回 `ok`、`gvOnly`、`retentionDays`（7）、`droppedNonGv`（被丢弃的非 GV 邮件数）。
 - 打开收件页，在访问密钥框里填入 `INBOX_TOKEN`（只存在浏览器本地），应看到邮件列表。
 - 如果 GV 短信没出现：先看 `/api/health` 里的 `droppedNonGv` 是否增加了——
   增加了说明邮件到了 Worker 但被判定为非 GV，需要核对判定常量；
@@ -161,6 +161,19 @@ Cloudflare 控制台 → 域名 → Email Service → Email Routing → Routing 
 KV 键：`msg:<id>` 单封邮件完整 JSON；`inbox:index` 摘要数组（最新在前，最多 500 封）；
 `meta:stats` 统计；`meta:dropped` 被丢弃的非 GV 邮件数。
 附件只存元数据（文件名、类型、大小），不存内容；正文单字段超过 20 万字符会被截断并标记。
+
+## 历史消息保留 7 天，自动清理
+
+邮件存入满 7 天后会自动删除，不用手动清，历史消息会不断滚动清理：
+
+- **新邮件**：写入 KV 时带 `expirationTtl=604800`（7 天），满 7 天全文由 KV 自动过期删除。
+- **存量邮件**（上线清理功能前存入、没有 TTL 的）：由 `cleanupExpired` 按存入时间删除，索引条目和全文一起删，不在索引里的孤儿全文也会扫掉。
+- **清理时机**：每天 UTC 03:17 由 cron 定时清理（`wrangler.toml` 的 `[triggers]`，Worker 的 `scheduled` 入口）；另外收到新邮件、打开收件箱时也会顺带清理。没有过期项时不写 KV，收件页轮询没有额外开销。
+- **存入时间判定**：优先用 `receivedAt`，旧摘要没有该字段时用 id 前缀内嵌的存入时间，最后才用邮件的 `timestamp`；三者都判定不了的消息**不删**，不盲删无日期数据。
+- **标已读不重置保留期**：标已读重写全文时按剩余保留时间设置 TTL，从存入起算满 7 天照样删。
+- `GET /api/health` 返回 `retentionDays: 7`，可确认清理功能已上线。
+
+注意：KV 是最终一致性，清理结果在收件页上最多延迟约一分钟可见，属正常。
 
 ## 安全与隐私
 

@@ -7,6 +7,10 @@ name = "cf-inbox"
 main = "src/worker.js"
 compatibility_date = "2026-12-08"
 
+# 每日 UTC 03:17 清理存满 7 天的历史消息（Worker 的 scheduled 入口）
+[triggers]
+crons = ["17 3 * * *"]
+
 # ---------------------------------------------------------------------------
 # KV 绑定：存邮件全文 + 收件箱索引。Wrangler 支持部署时自动创建：
 # 若下面不填 id，首次 `npx wrangler deploy` 会自动创建一个以 cf-inbox
