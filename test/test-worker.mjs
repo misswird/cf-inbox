@@ -345,7 +345,11 @@ test("settings：默认 3 天，四档可改，无 token 401，非法值 400，h
   assert.equal(await getRetentionDays(env), 30, "非法值不改变设置");
 
   const health = await (await worker.fetch(new Request("http://localhost/api/health"), env, {})).json();
-  assert.equal(health.retentionDays, 30);
+  assert.equal(health.retentionDays, undefined, "公开 health 不暴露清理天数");
+  assert.equal(health.theme, "auto", "公开 health 只给主题");
+  const healthAuth = await (await worker.fetch(
+    new Request("http://localhost/api/health", { headers: auth }), env, {})).json();
+  assert.equal(healthAuth.retentionDays, 30, "带 token 的 health 回读清理天数");
   const inbox = await (await worker.fetch(
     new Request("http://localhost/api/inbox", { headers: auth }), env, {})).json();
   assert.equal(inbox.retentionDays, 30);
@@ -410,4 +414,47 @@ test("fetch /api/inbox 顺带清理满 3 天存量；scheduled 入口可跑", as
   assert.equal(await kv.get("msg:" + oldId), null);
   await worker.scheduled({}, env, {}); // cron 入口不报错
   assert.ok(await kv.get("msg:" + freshId));
+});
+
+test("theme：公开读只给主题，改主题必须 token，与清理天数互不覆盖", async () => {
+  const kv = new MockKV();
+  const env = makeEnv(kv);
+  const auth = { Authorization: "Bearer test-token-123", "Content-Type": "application/json" };
+
+  const pub = await (await worker.fetch(new Request("http://localhost/api/theme"), env, {})).json();
+  assert.equal(pub.ok, true);
+  assert.equal(pub.theme, "auto", "无设置时默认跟随系统");
+  assert.equal(pub.themeSet, false);
+  assert.equal(pub.retentionDays, undefined, "公开读主题不暴露清理天数");
+
+  const noAuth = await worker.fetch(new Request("http://localhost/api/settings", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ theme: "gradient" }),
+  }), env, {});
+  assert.equal(noAuth.status, 401, "无 token 改主题被拒");
+  assert.equal((await (await worker.fetch(new Request("http://localhost/api/theme"), env, {})).json()).theme,
+    "auto", "被拒后主题不变");
+
+  for (const theme of ["gradient", "light", "dark", "auto"]) {
+    const res = await worker.fetch(new Request("http://localhost/api/settings", {
+      method: "POST", headers: auth, body: JSON.stringify({ theme }),
+    }), env, {});
+    const data = await res.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.theme, theme);
+    assert.equal(data.retentionDays, 3, "只改主题不覆盖清理天数");
+    const pub2 = await (await worker.fetch(new Request("http://localhost/api/theme"), env, {})).json();
+    assert.equal(pub2.theme, theme, "访客公开读到主人设置的颜色");
+    assert.equal(pub2.themeSet, true);
+  }
+
+  const bad = await worker.fetch(new Request("http://localhost/api/settings", {
+    method: "POST", headers: auth, body: JSON.stringify({ theme: "rainbow" }),
+  }), env, {});
+  assert.equal(bad.status, 400, "非法主题 400");
+
+  const days = await worker.fetch(new Request("http://localhost/api/settings", {
+    method: "POST", headers: auth, body: JSON.stringify({ retentionDays: 7 }),
+  }), env, {});
+  assert.equal((await days.json()).theme, "auto", "只改清理天数不覆盖主题");
 });

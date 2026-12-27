@@ -78,19 +78,33 @@ const MAX_BODY_CHARS = 200000; // 正文单字段截断上限（字符数）
 const SETTINGS_KEY = "meta:settings";
 const RETENTION_OPTIONS = [1, 3, 7, 30]; // 页面可选的自动清理天数（30 = 一个月）
 const DEFAULT_RETENTION_DAYS = 3;
+const THEME_OPTIONS = ["auto", "light", "dark", "gradient"]; // 页面主题四档，存 meta:settings
+const DEFAULT_THEME = "auto"; // 跟随系统
 const DAY_MS = 24 * 60 * 60 * 1000;
 // KV TTL 用最大值 30 天兜底：调大保留期时旧邮件不会被 KV 提前删，
 // 实际清理以所选天数为准（cleanupExpired）。
 const MAX_RETENTION_TTL_SEC = 30 * 24 * 60 * 60; // 2592000
 
-// 当前保留天数：读 KV 设置，缺失/非法时用默认 3 天
-export async function getRetentionDays(env) {
+// 当前设置：保留天数 + 主题，同存 KV meta:settings，缺失/非法时用默认值。
+// themeSet 表示主题是否已被主人显式保存过（前端迁移旧 localStorage 主题用）。
+export async function getSettings(env) {
+  let retentionDays = DEFAULT_RETENTION_DAYS;
+  let theme = DEFAULT_THEME;
+  let themeSet = false;
   try {
     const settings = await env.INBOX_KV.get(SETTINGS_KEY, "json");
     const days = settings && Number(settings.retentionDays);
-    if (RETENTION_OPTIONS.includes(days)) return days;
+    if (RETENTION_OPTIONS.includes(days)) retentionDays = days;
+    if (settings && THEME_OPTIONS.includes(settings.theme)) {
+      theme = settings.theme;
+      themeSet = true;
+    }
   } catch { /* 读不到设置就用默认值，不阻塞收信/清理 */ }
-  return DEFAULT_RETENTION_DAYS;
+  return { retentionDays, theme, themeSet };
+}
+
+export async function getRetentionDays(env) {
+  return (await getSettings(env)).retentionDays;
 }
 
 // ---------------------------------------------------------------------------
@@ -592,9 +606,16 @@ async function handleFetch(request, env) {
     return new Response(null, { status: 204, headers: corsHeaders(request, env) });
   }
 
+  // 公开读主题：访客打开页面就要看到主人设置的颜色，只暴露 theme，不暴露其他设置/邮件
+  if (path === "/api/theme" && request.method === "GET") {
+    const { theme, themeSet } = await getSettings(env);
+    return jsonResponse({ ok: true, theme, themeSet, themeOptions: THEME_OPTIONS }, 200, request, env);
+  }
+
   if (path === "/api/health") {
     const dropped = await env.INBOX_KV.get("meta:dropped", "json");
-    const retentionDays = await getRetentionDays(env);
+    const settings = await getSettings(env);
+    const authorized = isAuthorized(request, env);
     return jsonResponse({
       ok: true, service: "cf-inbox", time: new Date().toISOString(),
       inbox: env.INBOX_ADDRESS || "inbox@example.com",
@@ -602,8 +623,12 @@ async function handleFetch(request, env) {
       gvOnly: (env.GV_ONLY || "true").toLowerCase() !== "false",
       gvMatchMode: (env.GV_MATCH_MODE || "standard").toLowerCase(),
       droppedNonGv: dropped && typeof dropped.droppedNonGv === "number" ? dropped.droppedNonGv : 0,
-      retentionDays,
-      retentionOptions: RETENTION_OPTIONS,
+      theme: settings.theme,
+      // 清理天数等设置只给带 token 的请求，公开 health 不暴露
+      ...(authorized ? {
+        retentionDays: settings.retentionDays,
+        retentionOptions: RETENTION_OPTIONS,
+      } : {}),
       forwardToCount: (env.FORWARD_TO || "").split(",").map((s) => s.trim()).filter(Boolean).length,
     }, 200, request, env);
   }
@@ -614,27 +639,48 @@ async function handleFetch(request, env) {
   }
 
   if (path === "/api/settings" && request.method === "GET") {
+    const settings = await getSettings(env);
     return jsonResponse({
-      ok: true, retentionDays: await getRetentionDays(env), retentionOptions: RETENTION_OPTIONS,
+      ok: true, retentionDays: settings.retentionDays, retentionOptions: RETENTION_OPTIONS,
+      theme: settings.theme, themeOptions: THEME_OPTIONS,
     }, 200, request, env);
   }
 
+  // 写设置（清理天数/主题）都必须带 token（上方已鉴权）；可只改一项，另一项保留
   if (path === "/api/settings" && request.method === "POST") {
     let body = null;
     try { body = await request.json(); } catch { /* 非 JSON 下面统一报错 */ }
-    const days = body && Number(body.retentionDays);
-    if (!RETENTION_OPTIONS.includes(days)) {
+    const hasDays = body && body.retentionDays !== undefined;
+    const hasTheme = body && body.theme !== undefined;
+    const days = hasDays ? Number(body.retentionDays) : null;
+    const theme = hasTheme ? String(body.theme) : null;
+    if (!hasDays && !hasTheme) {
+      return jsonResponse({ ok: false, error: "请提供 retentionDays 或 theme" }, 400, request, env);
+    }
+    if (hasDays && !RETENTION_OPTIONS.includes(days)) {
       return jsonResponse({
         ok: false, error: `retentionDays 只能是 ${RETENTION_OPTIONS.join(" / ")}`,
       }, 400, request, env);
     }
-    await env.INBOX_KV.put(SETTINGS_KEY, JSON.stringify({
-      retentionDays: days, updatedAt: new Date().toISOString(),
-    }));
-    // 改完立即按新天数清理一次（改小马上生效；改大不会误删）
-    const result = await cleanupExpired(env, { scanOrphans: true, retentionDays: days });
+    if (hasTheme && !THEME_OPTIONS.includes(theme)) {
+      return jsonResponse({
+        ok: false, error: `theme 只能是 ${THEME_OPTIONS.join(" / ")}`,
+      }, 400, request, env);
+    }
+    const current = await getSettings(env);
+    const next = {
+      retentionDays: hasDays ? days : current.retentionDays,
+      theme: hasTheme ? theme : current.theme,
+      updatedAt: new Date().toISOString(),
+    };
+    await env.INBOX_KV.put(SETTINGS_KEY, JSON.stringify(next));
+    // 改了清理天数才立即按新天数清理一次（改小马上生效；改大不会误删）
+    const result = hasDays
+      ? await cleanupExpired(env, { scanOrphans: true, retentionDays: days })
+      : { deleted: 0, orphansDeleted: 0, remaining: null };
     return jsonResponse({
-      ok: true, retentionDays: days, retentionOptions: RETENTION_OPTIONS,
+      ok: true, retentionDays: next.retentionDays, retentionOptions: RETENTION_OPTIONS,
+      theme: next.theme, themeOptions: THEME_OPTIONS,
       deleted: result.deleted, orphansDeleted: result.orphansDeleted, remaining: result.remaining,
     }, 200, request, env);
   }
@@ -713,7 +759,7 @@ async function handleFetch(request, env) {
     return jsonResponse({
       ok: true, service: "cf-inbox",
       inbox: env.INBOX_ADDRESS || "inbox@example.com",
-      endpoints: ["/api/health", "/api/inbox", "/api/message?id=...", "/api/read", "/api/delete", "/api/settings"],
+      endpoints: ["/api/health", "/api/theme", "/api/inbox", "/api/message?id=...", "/api/read", "/api/delete", "/api/settings"],
     }, 200, request, env);
   }
 

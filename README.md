@@ -38,7 +38,7 @@ Pages 前端（public/index.html），打开即看，每 15 秒自动刷新
 | 部分 | 说明 |
 | --- | --- |
 | `src/worker.js` | Worker：收邮件、GV 二次判定、存 KV、JSON API（零依赖，内置 MIME 解析） |
-| `public/index.html` | Pages 前端：单文件、跟随系统/亮色/深色三档主题、手机友好 |
+| `public/index.html` | Pages 前端：单文件、跟随系统/亮色/深色/渐变四档主题（服务端保存）、手机友好 |
 | `CHANGELOG.md` | 更新历史：每次更新改了什么，按日期倒序记录 |
 | `wrangler.toml` | Worker 配置：名字、KV 绑定、GV 判定常量、前端域名 |
 | `test/test-worker.mjs` | 本地测试（模拟 KV + 模拟邮件，不连 Cloudflare），`npm test` 应为 4/4 通过 |
@@ -150,19 +150,20 @@ Cloudflare 控制台 → 域名 → Email Service → Email Routing → Routing 
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET /api/health` | 健康检查：`ok`、`gvOnly`、`gvMatchMode`、`droppedNonGv`、鉴权状态。不用鉴权。 |
+| `GET /api/health` | 健康检查：`ok`、`gvOnly`、`gvMatchMode`、`droppedNonGv`、鉴权状态、当前主题。不用鉴权；清理天数只在带 token 时返回。 |
+| `GET /api/theme` | 公开读当前主题（只返回 `theme`，不暴露其他设置/邮件），访客打开页面即看到主人设置的颜色。不用鉴权。 |
 | `GET /api/inbox?limit=50&cursor=0` | 邮件列表（最新在前），含 `total`、`unread`、`messages`、`nextCursor`。 |
 | `GET /api/message?id=...` | 单封全文（含 `text`、`html`、附件元数据、`sourceAccount` 来源账号）。 |
 | `POST /api/read?id=...` | 标为已读。 |
 | `POST /api/delete?id=...` | 删除（KV 记录 + 索引一起删，无法恢复）。 |
-| `GET /api/settings` | 读自动清理天数设置（`retentionDays`、`retentionOptions`）。需鉴权。 |
-| `POST /api/settings` | 改自动清理天数，JSON 体 `{"retentionDays": 1\|3\|7\|30}`；保存到 KV 并立即按新天数清理一次。需鉴权。 |
+| `GET /api/settings` | 读设置（清理天数 `retentionDays` + 主题 `theme`）。需鉴权。 |
+| `POST /api/settings` | 改设置，JSON 体可含 `retentionDays`（1\|3\|7\|30）和/或 `theme`（auto\|light\|dark\|gradient），只改一项另一项保留；改天数保存到 KV 并立即按新天数清理一次。需鉴权，无 token 改不了颜色也改不了天数。 |
 
-除 `/api/health` 外，所有接口都要带请求头 `Authorization: Bearer <INBOX_TOKEN>`
+除 `/api/health` 和 `GET /api/theme` 外，所有接口都要带请求头 `Authorization: Bearer <INBOX_TOKEN>`
 或 `X-Inbox-Token: <INBOX_TOKEN>`。跨域只允许 `ALLOWED_ORIGIN` 里的前端域名。
 
 KV 键：`msg:<id>` 单封邮件完整 JSON；`inbox:index` 摘要数组（最新在前，最多 500 封）；
-`meta:stats` 统计；`meta:dropped` 被丢弃的非 GV 邮件数；`meta:settings` 自动清理天数设置。
+`meta:stats` 统计；`meta:dropped` 被丢弃的非 GV 邮件数；`meta:settings` 设置（自动清理天数 + 主题）。
 附件只存元数据（文件名、类型、大小），不存内容；正文单字段超过 20 万字符会被截断并标记。
 
 ## 历史消息自动清理，天数可自选（1 / 3 / 7 天 / 1 个月）
@@ -184,15 +185,26 @@ KV 键：`msg:<id>` 单封邮件完整 JSON；`inbox:index` 摘要数组（最�
 - **存入时间判定**：优先用 `receivedAt`，旧摘要没有该字段时用 id 前缀内嵌的存入时间，最后才用邮件的 `timestamp`；三者都判定不了的消息**不删**，不盲删无日期数据。
 - **标已读不重置保留期**：标已读重写全文时 TTL 按 30 天上限的剩余量设置，
   从存入起算满所选天数照样删。
-- `GET /api/health` 返回当前 `retentionDays`，可确认设置已生效。
+- 带 token 请求 `GET /api/health` 返回当前 `retentionDays`，可确认设置已生效；不带 token 的公开 health 不暴露清理天数。
 
 注意：KV 是最终一致性，清理结果在收件页上最多延迟约一分钟可见，属正常。
 
-## 主题：跟随系统 / 亮色 / 深色
+## 主题：跟随系统 / 亮色 / 深色 / 渐变（服务端保存，token 才能改）
 
-收件页页眉有主题切换：**跟随系统**（默认，按 `prefers-color-scheme`，
-系统切换亮/暗页面实时跟随）、**亮色**、**深色**。选择保存在浏览器
-localStorage（键 `INBOX_THEME`），下次打开保持；深色是原有外观。
+收件页页眉有主题切换四档：**跟随系统**（默认，按 `prefers-color-scheme`，
+系统切换亮/暗页面实时跟随）、**亮色**、**深色**、**渐变**（紫→粉→橙
+晚霞渐变背景 + 半透明毛玻璃卡片，纯 CSS 无图片）。
+
+主题保存在服务端 KV（`meta:settings`，和清理天数同一设置存储），
+不是只存浏览器：**别人访问页面，看到的就是主人设置的颜色**。
+只有输入访问密钥（token）才能更改颜色：没输入 token 时主题按钮变淡，
+点击会提示先输入 token、颜色不变；token 不正确被接口拒绝（401），
+颜色也不变。读主题走公开接口 `GET /api/theme`，只暴露主题值，
+不暴露清理天数等其他设置和邮件数据。浏览器 localStorage
+（键 `INBOX_THEME`）只作首帧缓存避免闪错色，打开页面后以服务端值为准；
+服务端还没设过主题、且本机有旧主题并已输入 token 时，会自动迁移上去。
+设为「跟随系统」时，访客页面按访客自己系统的亮/暗显示；
+其他三档访客看到固定颜色。
 
 ## 不只转发 GV 邮件：任意邮件都能玩
 

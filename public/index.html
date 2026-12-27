@@ -5,14 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
     <script>
-      // 主题：auto（跟随系统，默认）/ light / dark，存 localStorage，首帧前定好避免闪烁
+      // 主题：auto（跟随系统，默认）/ light / dark / gradient（渐变），存 localStorage，首帧前定好避免闪烁
       (function () {
         var mode = "auto";
         try { mode = localStorage.getItem("INBOX_THEME") || "auto"; } catch (e) {}
-        if (mode !== "light" && mode !== "dark") mode = "auto";
-        var dark = mode === "dark" ||
-          (mode === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-        document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+        if (mode !== "light" && mode !== "dark" && mode !== "gradient") mode = "auto";
+        var theme = mode === "gradient" ? "gradient"
+          : (mode === "dark" ||
+            (mode === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches))
+            ? "dark" : "light";
+        document.documentElement.setAttribute("data-theme", theme);
         document.documentElement.setAttribute("data-theme-mode", mode);
       })();
     </script>
@@ -52,6 +54,46 @@
         --danger-soft: rgba(194, 52, 52, 0.09);
         --ok: #177a49;
         color-scheme: light;
+      }
+      /* 渐变：紫→粉→橙晚霞渐变背景 + 半透明毛玻璃卡片，深梅色文字保证对比度 */
+      :root[data-theme="gradient"] {
+        --bg: rgba(255, 243, 238, 0.42);
+        --panel: rgba(255, 250, 247, 0.68);
+        --panel-2: rgba(255, 255, 255, 0.52);
+        --line: rgba(102, 44, 96, 0.2);
+        --text: #2c1439;
+        --muted: #57365e;
+        --faint: #75506e;
+        --accent: #a62b7a;
+        --accent-soft: rgba(166, 43, 122, 0.15);
+        --danger: #b4233a;
+        --danger-soft: rgba(180, 35, 58, 0.12);
+        --ok: #0e6b3e;
+        color-scheme: light;
+      }
+      :root[data-theme="gradient"] body {
+        background:
+          radial-gradient(1100px 620px at 12% -10%, rgba(255, 190, 120, 0.75), rgba(255, 190, 120, 0) 60%),
+          radial-gradient(900px 700px at 105% 110%, rgba(91, 42, 134, 0.65), rgba(91, 42, 134, 0) 62%),
+          linear-gradient(125deg, #4b2a85 0%, #8e2f7d 32%, #d94f70 58%, #ff7e5f 82%, #feb47b 100%);
+        background-attachment: fixed;
+      }
+      :root[data-theme="gradient"] header,
+      :root[data-theme="gradient"] .list-pane,
+      :root[data-theme="gradient"] .reader-pane {
+        -webkit-backdrop-filter: blur(18px) saturate(1.45);
+        backdrop-filter: blur(18px) saturate(1.45);
+      }
+      :root[data-theme="gradient"] .modal-card {
+        background: rgba(255, 248, 245, 0.94);
+        -webkit-backdrop-filter: blur(18px) saturate(1.45);
+        backdrop-filter: blur(18px) saturate(1.45);
+      }
+      :root[data-theme="gradient"] .theme-switch button[aria-pressed="true"] {
+        background: linear-gradient(120deg, #8e2f7d, #e0526e 60%, #ff7e5f);
+      }
+      :root[data-theme="gradient"] .badge:not(.zero) {
+        background: linear-gradient(120deg, #8e2f7d, #e0526e 60%, #ff7e5f);
       }
       * { box-sizing: border-box; }
       html, body { height: 100%; }
@@ -112,6 +154,9 @@
       .theme-switch button[aria-pressed="true"] {
         background: var(--accent); color: #fff; font-weight: 600;
       }
+      /* 无 token 时主题按钮变淡：能看到当前颜色，但改不了（点击会提示） */
+      .theme-switch.locked button { opacity: 0.55; }
+      .theme-switch.locked button[aria-pressed="true"] { opacity: 0.85; }
       .retention-wrap { display: inline-flex; align-items: center; gap: 8px; }
       .retention-label { color: var(--muted); font-size: 13px; white-space: nowrap; }
       .retention-state { color: var(--ok); font-size: 12.5px; white-space: nowrap; min-width: 3.5em; }
@@ -290,10 +335,11 @@
             </span>
             <span class="retention-state" id="retentionState" role="status"></span>
           </span>
-          <div class="theme-switch" role="group" aria-label="主题">
+          <div class="theme-switch" id="themeSwitch" role="group" aria-label="主题" title="输入访问密钥后才能更改主题">
             <button type="button" data-theme-mode="auto" aria-pressed="true">跟随系统</button>
             <button type="button" data-theme-mode="light" aria-pressed="false">亮色</button>
             <button type="button" data-theme-mode="dark" aria-pressed="false">深色</button>
+            <button type="button" data-theme-mode="gradient" aria-pressed="false">渐变</button>
           </div>
           <button class="btn" id="refreshBtn" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
@@ -398,6 +444,8 @@
         var has = !!els.tokenInput.value.trim();
         els.tokenState.textContent = has ? "已保存到本机" : "未设置";
         els.tokenState.className = "token-state" + (has ? " set" : "");
+        var sw = document.getElementById("themeSwitch");
+        if (sw) sw.classList.toggle("locked", !has);
       }
 
       function esc(s) {
@@ -807,26 +855,62 @@
       var themeMedia = window.matchMedia("(prefers-color-scheme: dark)");
       function currentThemeMode() {
         var mode = document.documentElement.getAttribute("data-theme-mode");
-        return (mode === "light" || mode === "dark") ? mode : "auto";
+        return (mode === "light" || mode === "dark" || mode === "gradient") ? mode : "auto";
       }
       function applyTheme(mode) {
-        if (mode !== "light" && mode !== "dark") mode = "auto";
-        var dark = mode === "dark" || (mode === "auto" && themeMedia.matches);
-        document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+        if (mode !== "light" && mode !== "dark" && mode !== "gradient") mode = "auto";
+        // 跟随系统只在系统亮/暗之间跟随，不跳到渐变
+        var theme = mode === "gradient" ? "gradient"
+          : (mode === "dark" || (mode === "auto" && themeMedia.matches)) ? "dark" : "light";
+        document.documentElement.setAttribute("data-theme", theme);
         document.documentElement.setAttribute("data-theme-mode", mode);
-        var btns = document.querySelectorAll("[data-theme-mode]");
+        var btns = document.querySelectorAll("button[data-theme-mode]");
         for (var i = 0; i < btns.length; i++) {
           btns[i].setAttribute("aria-pressed",
             btns[i].getAttribute("data-theme-mode") === mode ? "true" : "false");
         }
       }
-      var themeBtns = document.querySelectorAll("[data-theme-mode]");
+      // 主题存服务端（meta:settings）：访客看到的是主人设置的颜色，
+      // 只有带 token 才能改。localStorage 只作首帧缓存，避免闪错色。
+      function cacheTheme(mode) {
+        try { localStorage.setItem("INBOX_THEME", mode); } catch (e) {}
+      }
+      function saveTheme(mode) {
+        return api("/api/settings", { method: "POST", body: { theme: mode } }).then(function (data) {
+          cacheTheme(data.theme);
+          applyTheme(data.theme);
+          clearError();
+        });
+      }
+      var themeBtns = document.querySelectorAll("button[data-theme-mode]");
       for (var ti = 0; ti < themeBtns.length; ti++) {
         themeBtns[ti].addEventListener("click", function () {
           var mode = this.getAttribute("data-theme-mode");
-          try { localStorage.setItem("INBOX_THEME", mode); } catch (e) {}
-          applyTheme(mode);
+          if (mode === currentThemeMode()) return;
+          if (!els.tokenInput.value.trim()) {
+            showError("请先输入访问密钥（token），才能更改主题颜色");
+            els.tokenInput.focus();
+            return;
+          }
+          saveTheme(mode).catch(function (err) {
+            showError("更改主题失败（颜色未变）：" + (err.message || err));
+          });
         });
+      }
+      // 打开页面先公开读服务端主题并应用；服务端还没设过且本机有旧主题+token 时迁移上去
+      function loadServerTheme() {
+        fetch(CONFIG.WORKER_API + "/api/theme").then(function (res) { return res.json(); })
+          .then(function (data) {
+            if (!data || data.ok !== true) return;
+            var cached = null;
+            try { cached = localStorage.getItem("INBOX_THEME"); } catch (e) {}
+            if (!data.themeSet && cached && cached !== data.theme && els.tokenInput.value.trim()) {
+              saveTheme(cached).catch(function () { cacheTheme(data.theme); applyTheme(data.theme); });
+              return;
+            }
+            cacheTheme(data.theme);
+            applyTheme(data.theme);
+          }).catch(function () { /* 读不到就保持首帧缓存主题 */ });
       }
       // 跟随系统时，系统切换亮/暗，页面实时跟随
       var onSystemTheme = function () {
@@ -839,6 +923,7 @@
       /* ---------- init ---------- */
       els.tokenInput.value = getToken();
       updateTokenState();
+      loadServerTheme();
       renderList();
       loadInbox();
       setInterval(loadInbox, 15000);
