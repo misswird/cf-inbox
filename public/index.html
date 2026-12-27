@@ -3,7 +3,19 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      // 主题：auto（跟随系统，默认）/ light / dark，存 localStorage，首帧前定好避免闪烁
+      (function () {
+        var mode = "auto";
+        try { mode = localStorage.getItem("INBOX_THEME") || "auto"; } catch (e) {}
+        if (mode !== "light" && mode !== "dark") mode = "auto";
+        var dark = mode === "dark" ||
+          (mode === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme-mode", mode);
+      })();
+    </script>
     <link rel="icon" href="data:," />
     <title>收件箱</title>
     <style>
@@ -24,6 +36,22 @@
         --danger-soft: rgba(242, 109, 109, 0.12);
         --ok: #57c98a;
         --radius: 12px;
+        color-scheme: dark;
+      }
+      :root[data-theme="light"] {
+        --bg: #f4f6f9;
+        --panel: #ffffff;
+        --panel-2: #edf1f6;
+        --line: #d7dfe9;
+        --text: #17202b;
+        --muted: #46566a;
+        --faint: #5f7089;
+        --accent: #1c6dd0;
+        --accent-soft: rgba(28, 109, 208, 0.1);
+        --danger: #c23434;
+        --danger-soft: rgba(194, 52, 52, 0.09);
+        --ok: #177a49;
+        color-scheme: light;
       }
       * { box-sizing: border-box; }
       html, body { height: 100%; }
@@ -71,6 +99,19 @@
       .btn.spinning svg { animation: spin 0.8s linear infinite; }
       @keyframes spin { to { transform: rotate(360deg); } }
       @media (prefers-reduced-motion: reduce) { .btn.spinning svg { animation: none; } }
+      .theme-switch {
+        display: inline-flex; border: 1px solid var(--line); border-radius: 9px;
+        overflow: hidden; background: var(--panel-2);
+      }
+      .theme-switch button {
+        border: 0; background: transparent; color: var(--muted);
+        padding: 6px 11px; font-size: 13px; line-height: 1.4;
+      }
+      .theme-switch button + button { border-left: 1px solid var(--line); }
+      .theme-switch button:hover { color: var(--text); }
+      .theme-switch button[aria-pressed="true"] {
+        background: var(--accent); color: #fff; font-weight: 600;
+      }
       .note { margin-top: 6px; color: var(--faint); font-size: 13px; }
       .note .dot { color: var(--ok); }
 
@@ -220,6 +261,11 @@
           <span class="badge zero" id="unreadBadge" title="未读数量未知">—</span>
           <span class="addr" id="inboxAddress"></span>
           <span class="head-spacer"></span>
+          <div class="theme-switch" role="group" aria-label="主题">
+            <button type="button" data-theme-mode="auto" aria-pressed="true">跟随系统</button>
+            <button type="button" data-theme-mode="light" aria-pressed="false">亮色</button>
+            <button type="button" data-theme-mode="dark" aria-pressed="false">深色</button>
+          </div>
           <button class="btn" id="refreshBtn" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
             刷新
@@ -644,6 +690,39 @@
         clearTimeout(tokenTimer);
         tokenTimer = setTimeout(loadInbox, 600);
       });
+
+      /* ---------- theme ---------- */
+      var themeMedia = window.matchMedia("(prefers-color-scheme: dark)");
+      function currentThemeMode() {
+        var mode = document.documentElement.getAttribute("data-theme-mode");
+        return (mode === "light" || mode === "dark") ? mode : "auto";
+      }
+      function applyTheme(mode) {
+        if (mode !== "light" && mode !== "dark") mode = "auto";
+        var dark = mode === "dark" || (mode === "auto" && themeMedia.matches);
+        document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme-mode", mode);
+        var btns = document.querySelectorAll(".theme-switch button");
+        for (var i = 0; i < btns.length; i++) {
+          btns[i].setAttribute("aria-pressed",
+            btns[i].getAttribute("data-theme-mode") === mode ? "true" : "false");
+        }
+      }
+      var themeBtns = document.querySelectorAll(".theme-switch button");
+      for (var ti = 0; ti < themeBtns.length; ti++) {
+        themeBtns[ti].addEventListener("click", function () {
+          var mode = this.getAttribute("data-theme-mode");
+          try { localStorage.setItem("INBOX_THEME", mode); } catch (e) {}
+          applyTheme(mode);
+        });
+      }
+      // 跟随系统时，系统切换亮/暗，页面实时跟随
+      var onSystemTheme = function () {
+        if (currentThemeMode() === "auto") applyTheme("auto");
+      };
+      if (themeMedia.addEventListener) themeMedia.addEventListener("change", onSystemTheme);
+      else if (themeMedia.addListener) themeMedia.addListener(onSystemTheme);
+      applyTheme(currentThemeMode());
 
       /* ---------- init ---------- */
       els.tokenInput.value = getToken();

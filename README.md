@@ -38,7 +38,8 @@ Pages 前端（public/index.html），打开即看，每 15 秒自动刷新
 | 部分 | 说明 |
 | --- | --- |
 | `src/worker.js` | Worker：收邮件、GV 二次判定、存 KV、JSON API（零依赖，内置 MIME 解析） |
-| `public/index.html` | Pages 前端：单文件、深色主题、手机友好 |
+| `public/index.html` | Pages 前端：单文件、跟随系统/亮色/深色三档主题、手机友好 |
+| `CHANGELOG.md` | 更新历史：每次更新改了什么，按日期倒序记录 |
 | `wrangler.toml` | Worker 配置：名字、KV 绑定、GV 判定常量、前端域名 |
 | `test/test-worker.mjs` | 本地测试（模拟 KV + 模拟邮件，不连 Cloudflare），`npm test` 应为 4/4 通过 |
 | `docs/diagram.svg` | 思路图 |
@@ -174,6 +175,17 @@ KV 键：`msg:<id>` 单封邮件完整 JSON；`inbox:index` 摘要数组（最�
 - `GET /api/health` 返回 `retentionDays: 3`，可确认清理功能已上线。
 
 注意：KV 是最终一致性，清理结果在收件页上最多延迟约一分钟可见，属正常。
+
+## 主题：跟随系统 / 亮色 / 深色
+
+收件页页眉有主题切换：**跟随系统**（默认，按 `prefers-color-scheme`，
+系统切换亮/暗页面实时跟随）、**亮色**、**深色**。选择保存在浏览器
+localStorage（键 `INBOX_THEME`），下次打开保持；深色是原有外观。
+
+## 更新历史
+
+每次更新了什么，见 [CHANGELOG.md](CHANGELOG.md)（按日期倒序）。
+本仓库惯例：改代码的同时更新 CHANGELOG，提交说明也写清本次更新内容。
 
 ## 安全与隐私
 
