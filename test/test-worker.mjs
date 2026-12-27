@@ -220,7 +220,7 @@ test("fetch()：health / inbox / 全文 / 标已读 / 未授权 401", async () =
   assert.equal(missing.status, 404);
 });
 
-// ---- 7 天自动清理（2026-12-24 新增）----
+// ---- 3 天自动清理（2026-12-24 新增、2026-12-27 由 7 天改 3 天）----
 const DAY = 24 * 60 * 60 * 1000;
 function seedEntry(kv, { id, ageDays, now, withReceivedAt = true }) {
   const stored = now - ageDays * DAY;
@@ -230,16 +230,16 @@ function seedEntry(kv, { id, ageDays, now, withReceivedAt = true }) {
   return entry;
 }
 
-test("cleanupExpired：删满 7 天的，留未满的与无日期的，索引全文一起删", async () => {
+test("cleanupExpired：删满 3 天的，留未满的与无日期的，索引全文一起删", async () => {
   const kv = new MockKV();
   const env = makeEnv(kv);
   const now = Date.now();
   const oldId = (now - 8 * DAY).toString(36) + "-oldtest1";
   const freshId = (now - 1 * DAY).toString(36) + "-freshtst";
-  const edgeId = (now - 7 * DAY + 60000).toString(36) + "-edgetest"; // 差 1 分钟满 7 天
+  const edgeId = (now - 3 * DAY + 60000).toString(36) + "-edgetest"; // 差 1 分钟满 3 天
   const index = [
     seedEntry(kv, { id: freshId, ageDays: 1, now }),
-    seedEntry(kv, { id: edgeId, ageDays: 7, now: now + 60000 }),
+    seedEntry(kv, { id: edgeId, ageDays: 3, now: now + 60000 }),
     // 旧摘要无 receivedAt：靠 id 内嵌存入时间判定
     seedEntry(kv, { id: oldId, ageDays: 8, now, withReceivedAt: false }),
     { id: "undated-entry", subject: "无日期", unread: false },
@@ -249,9 +249,9 @@ test("cleanupExpired：删满 7 天的，留未满的与无日期的，索引全
   const r = await cleanupExpired(env, { now });
   assert.equal(r.deleted, 1);
   assert.equal(r.remaining, 3);
-  assert.equal(await kv.get("msg:" + oldId), null, "满 7 天全文应删除");
-  assert.ok(await kv.get("msg:" + freshId), "未满 7 天应保留");
-  assert.ok(await kv.get("msg:" + edgeId), "差 1 分钟满 7 天应保留");
+  assert.equal(await kv.get("msg:" + oldId), null, "满 3 天全文应删除");
+  assert.ok(await kv.get("msg:" + freshId), "未满 3 天应保留");
+  assert.ok(await kv.get("msg:" + edgeId), "差 1 分钟满 3 天应保留");
   assert.ok(await kv.get("msg:undated-entry"), "无日期不盲删");
   const after = await kv.get("inbox:index", "json");
   assert.equal(after.length, 3);
@@ -263,7 +263,7 @@ test("cleanupExpired：删满 7 天的，留未满的与无日期的，索引全
   assert.equal(r2.deleted, 0);
 });
 
-test("cleanupExpired scanOrphans：删不在索引且满 7 天的孤儿全文", async () => {
+test("cleanupExpired scanOrphans：删不在索引且满 3 天的孤儿全文", async () => {
   const kv = new MockKV();
   const env = makeEnv(kv);
   const now = Date.now();
@@ -287,18 +287,18 @@ test("storedAtOf：receivedAt 优先，id 内嵌次之，timestamp 兜底，无�
   assert.equal(storedAtOf(null), null);
 });
 
-test("email() 新邮件带 7 天 TTL；标已读重写不重置保留期", async () => {
+test("email() 新邮件带 3 天 TTL；标已读重写不重置保留期", async () => {
   const { kv, env } = await seedInbox();
   const index = await kv.get("inbox:index", "json");
   assert.equal(index.length, 3);
   for (const m of index) {
-    assert.equal(kv.putOptions.get("msg:" + m.id)?.expirationTtl, 604800, "新邮件 TTL 应为 7 天");
+    assert.equal(kv.putOptions.get("msg:" + m.id)?.expirationTtl, 259200, "新邮件 TTL 应为 3 天");
     assert.ok(m.receivedAt, "摘要应带 receivedAt");
   }
-  // 把一封改成 6 天前存入，再标已读：TTL 应只剩约 1 天
+  // 把一封改成 2 天前存入，再标已读：TTL 应只剩约 1 天
   const target = index[0];
   const rec = await kv.get("msg:" + target.id, "json");
-  rec.receivedAt = new Date(Date.now() - 6 * DAY).toISOString();
+  rec.receivedAt = new Date(Date.now() - 2 * DAY).toISOString();
   kv.map.set("msg:" + target.id, JSON.stringify(rec));
   const auth = { Authorization: "Bearer test-token-123" };
   const res = await worker.fetch(
@@ -308,7 +308,7 @@ test("email() 新邮件带 7 天 TTL；标已读重写不重置保留期", async
   assert.ok(ttl > 0.9 * 86400 && ttl <= 86400, `剩余 TTL 应约 1 天，实际 ${ttl}`);
 });
 
-test("fetch /api/inbox 顺带清理满 7 天存量；scheduled 入口可跑", async () => {
+test("fetch /api/inbox 顺带清理满 3 天存量；scheduled 入口可跑", async () => {
   const kv = new MockKV();
   const env = makeEnv(kv);
   const now = Date.now();
