@@ -1,5 +1,11 @@
 # 云端收件箱：只收 Google Voice 邮件！
 
+> **这个项目解决的是一个很烦的问题：每次看邮件都要打开 Gmail 邮箱、
+> 登录 Google 账号。** 用了它，只需要一个你自己的域名，打开自己的
+> 收件页，就能直接看到邮件内容——**即使不翻墙、不用登录 Google，
+> 也能看到谷歌邮箱里转发过来的内容**，比如 GV 短信、验证码。
+> 多个 Gmail 账号的邮件可以汇总到同一个页面，打开即看。
+
 > 本项目是个人开发测试的项目，出现任何问题概不负责！
 
 不用登录 Google，也能在自己的网页上看 Gmail 里收到的 Google Voice（GV）通知邮件。
@@ -41,7 +47,7 @@ Pages 前端（public/index.html），打开即看，每 15 秒自动刷新
 | `public/index.html` | Pages 前端：单文件、跟随系统/亮色/深色/渐变四档主题（服务端保存）、手机友好 |
 | `CHANGELOG.md` | 更新历史：每次更新改了什么，按日期倒序记录 |
 | `wrangler.toml` | Worker 配置：名字、KV 绑定、GV 判定常量、前端域名 |
-| `test/test-worker.mjs` | 本地测试（模拟 KV + 模拟邮件，不连 Cloudflare），`npm test` 应为 4/4 通过 |
+| `test/test-worker.mjs` | 本地测试（模拟 KV + 模拟邮件，不连 Cloudflare），`npm test` 应为 13/13 通过 |
 | `docs/diagram.svg` | 思路图 |
 
 ### 为什么选 KV 而不是 D1
@@ -140,7 +146,7 @@ Cloudflare 控制台 → 域名 → Email Service → Email Routing → Routing 
 
 ### 6. 验证
 
-- `GET /api/health`：健康检查，不用鉴权，返回 `ok`、`gvOnly`、`retentionDays`（当前自动清理天数，默认 3）、`droppedNonGv`（被丢弃的非 GV 邮件数）。
+- `GET /api/health`：健康检查，不用鉴权，返回 `ok`、`gvOnly`、`droppedNonGv`（被丢弃的非 GV 邮件数）和当前主题；自动清理天数只在带 token 请求时返回。
 - 打开收件页，在访问密钥框里填入 `INBOX_TOKEN`（只存在浏览器本地），应看到邮件列表。
 - 如果 GV 短信没出现：先看 `/api/health` 里的 `droppedNonGv` 是否增加了——
   增加了说明邮件到了 Worker 但被判定为非 GV，需要核对判定常量；
