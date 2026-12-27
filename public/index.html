@@ -115,6 +115,22 @@
       .retention-wrap { display: inline-flex; align-items: center; gap: 8px; }
       .retention-label { color: var(--muted); font-size: 13px; white-space: nowrap; }
       .retention-state { color: var(--ok); font-size: 12.5px; white-space: nowrap; min-width: 3.5em; }
+      .modal-backdrop {
+        position: fixed; inset: 0; z-index: 50;
+        display: flex; align-items: center; justify-content: center;
+        padding: 18px; background: rgba(0, 0, 0, 0.52);
+      }
+      .modal-backdrop[hidden] { display: none; }
+      .modal-card {
+        width: min(420px, 100%); background: var(--panel); color: var(--text);
+        border: 1px solid var(--line); border-radius: 14px;
+        padding: 20px; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+      }
+      .modal-card h2 { margin: 0 0 10px; font-size: 18px; line-height: 1.35; }
+      .modal-card p { margin: 0; color: var(--muted); font-size: 14.5px; }
+      .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; flex-wrap: wrap; }
+      .btn.primary { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
+      .btn.primary:hover { border-color: var(--danger); filter: brightness(1.06); }
       .note { margin-top: 6px; color: var(--faint); font-size: 13px; }
       .note .dot { color: var(--ok); }
 
@@ -319,6 +335,17 @@
       </div>
     </div>
 
+    <div class="modal-backdrop" id="retentionConfirm" hidden>
+      <div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="retentionConfirmTitle" aria-describedby="retentionConfirmText">
+        <h2 id="retentionConfirmTitle">确认缩短保留期？</h2>
+        <p id="retentionConfirmText"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn" id="retentionCancelBtn">取消</button>
+          <button type="button" class="btn primary" id="retentionConfirmBtn">确定删除并保存</button>
+        </div>
+      </div>
+    </div>
+
     <script>
       const CONFIG = { WORKER_API: "https://cf-inbox.<your-subdomain>.workers.dev", INBOX_ADDRESS: "inbox@example.com" };
 
@@ -348,7 +375,11 @@
         list: document.getElementById("list"),
         reader: document.getElementById("reader"),
         retentionState: document.getElementById("retentionState"),
-        retentionNote: document.getElementById("retentionNote")
+        retentionNote: document.getElementById("retentionNote"),
+        retentionConfirm: document.getElementById("retentionConfirm"),
+        retentionConfirmText: document.getElementById("retentionConfirmText"),
+        retentionCancelBtn: document.getElementById("retentionCancelBtn"),
+        retentionConfirmBtn: document.getElementById("retentionConfirmBtn")
       };
 
       els.address.textContent = CONFIG.INBOX_ADDRESS;
@@ -721,21 +752,54 @@
         }
         els.retentionNote.textContent = "历史消息保留 " + retentionText(days) + "自动清理";
       }
+      function saveRetention(days) {
+        els.retentionState.textContent = "保存中…";
+        api("/api/settings", { method: "POST", body: { retentionDays: days } }).then(function (data) {
+          applyRetention(data.retentionDays);
+          els.retentionState.textContent = "已保存";
+          clearError();
+          loadInbox();
+        }).catch(function (err) {
+          els.retentionState.textContent = "";
+          showError("保存清理天数失败：" + (err.message || err));
+        });
+      }
+      var pendingRetentionDays = null;
+      function closeRetentionConfirm() {
+        pendingRetentionDays = null;
+        els.retentionConfirm.hidden = true;
+      }
+      function openRetentionConfirm(days) {
+        pendingRetentionDays = days;
+        els.retentionConfirmText.textContent =
+          "改为 " + retentionText(days) + "将立即删除存入超过 " + retentionText(days) +
+          "的邮件，删除后无法恢复，确定吗？";
+        els.retentionConfirm.hidden = false;
+        els.retentionCancelBtn.focus();
+      }
+      els.retentionCancelBtn.addEventListener("click", closeRetentionConfirm);
+      els.retentionConfirmBtn.addEventListener("click", function () {
+        var days = pendingRetentionDays;
+        closeRetentionConfirm();
+        if (days !== null) saveRetention(days);
+      });
+      els.retentionConfirm.addEventListener("click", function (event) {
+        if (event.target === els.retentionConfirm) closeRetentionConfirm();
+      });
+      document.addEventListener("keydown", function (event) {
+        if (event.key === "Escape" && !els.retentionConfirm.hidden) closeRetentionConfirm();
+      });
       var retentionBtns = document.querySelectorAll("[data-retention-days]");
       for (var ri = 0; ri < retentionBtns.length; ri++) {
         retentionBtns[ri].addEventListener("click", function () {
           var days = Number(this.getAttribute("data-retention-days"));
           if (days === state.retentionDays) return;
-          els.retentionState.textContent = "保存中…";
-          api("/api/settings", { method: "POST", body: { retentionDays: days } }).then(function (data) {
-            applyRetention(data.retentionDays);
-            els.retentionState.textContent = "已保存";
-            clearError();
-            loadInbox();
-          }).catch(function (err) {
-            els.retentionState.textContent = "";
-            showError("保存清理天数失败：" + (err.message || err));
-          });
+          // 改小会立即删除超期邮件，先确认；改大/相同直接保存
+          if (typeof state.retentionDays === "number" && days < state.retentionDays) {
+            openRetentionConfirm(days);
+            return;
+          }
+          saveRetention(days);
         });
       }
 
@@ -750,13 +814,13 @@
         var dark = mode === "dark" || (mode === "auto" && themeMedia.matches);
         document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
         document.documentElement.setAttribute("data-theme-mode", mode);
-        var btns = document.querySelectorAll(".theme-switch button");
+        var btns = document.querySelectorAll("[data-theme-mode]");
         for (var i = 0; i < btns.length; i++) {
           btns[i].setAttribute("aria-pressed",
             btns[i].getAttribute("data-theme-mode") === mode ? "true" : "false");
         }
       }
-      var themeBtns = document.querySelectorAll(".theme-switch button");
+      var themeBtns = document.querySelectorAll("[data-theme-mode]");
       for (var ti = 0; ti < themeBtns.length; ti++) {
         themeBtns[ti].addEventListener("click", function () {
           var mode = this.getAttribute("data-theme-mode");
