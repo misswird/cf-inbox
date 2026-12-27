@@ -157,7 +157,7 @@ Cloudflare 控制台 → 域名 → Email Service → Email Routing → Routing 
 | 接口 | 说明 |
 | --- | --- |
 | `GET /api/health` | 健康检查：`ok`、`gvOnly`、`gvMatchMode`、`droppedNonGv`、鉴权状态、当前主题。不用鉴权；清理天数只在带 token 时返回。 |
-| `GET /api/theme` | 公开读当前主题（只返回 `theme`，不暴露其他设置/邮件），访客打开页面即看到主人设置的颜色。不用鉴权。 |
+| `GET /api/theme` | 公开读当前主题（只返回 `theme`，不暴露其他设置/邮件），访客打开页面即看到服务端保存的主题颜色。不用鉴权。 |
 | `GET /api/inbox?limit=50&cursor=0` | 邮件列表（最新在前），含 `total`、`unread`、`messages`、`nextCursor`。 |
 | `GET /api/message?id=...` | 单封全文（含 `text`、`html`、附件元数据、`sourceAccount` 来源账号）。 |
 | `POST /api/read?id=...` | 标为已读。 |
@@ -202,7 +202,7 @@ KV 键：`msg:<id>` 单封邮件完整 JSON；`inbox:index` 摘要数组（最�
 晚霞渐变背景 + 半透明毛玻璃卡片，纯 CSS 无图片）。
 
 主题保存在服务端 KV（`meta:settings`，和清理天数同一设置存储），
-不是只存浏览器：**别人访问页面，看到的就是主人设置的颜色**。
+不是只存浏览器：**访问页面时显示的是服务端保存的主题颜色**。
 只有输入访问密钥（token）才能更改颜色：没输入 token 时主题按钮变淡，
 点击会提示先输入 token、颜色不变；token 不正确被接口拒绝（401），
 颜色也不变。读主题走公开接口 `GET /api/theme`，只暴露主题值，
@@ -246,7 +246,8 @@ KV 键：`msg:<id>` 单封邮件完整 JSON；`inbox:index` 摘要数组（最�
 ## 更新历史
 
 每次更新了什么，见 [CHANGELOG.md](CHANGELOG.md)（按日期倒序）。
-本仓库惯例：改代码的同时更新 CHANGELOG，提交说明也写清本次更新内容。
+本仓库惯例：改代码的同时更新 CHANGELOG，提交说明写清本次更新内容；
+更新历史只记录新增和更改的内容，不记录对话过程。
 
 ## 安全与隐私
 
