@@ -112,6 +112,9 @@
       .theme-switch button[aria-pressed="true"] {
         background: var(--accent); color: #fff; font-weight: 600;
       }
+      .retention-wrap { display: inline-flex; align-items: center; gap: 8px; }
+      .retention-label { color: var(--muted); font-size: 13px; white-space: nowrap; }
+      .retention-state { color: var(--ok); font-size: 12.5px; white-space: nowrap; min-width: 3.5em; }
       .note { margin-top: 6px; color: var(--faint); font-size: 13px; }
       .note .dot { color: var(--ok); }
 
@@ -261,6 +264,16 @@
           <span class="badge zero" id="unreadBadge" title="未读数量未知">—</span>
           <span class="addr" id="inboxAddress"></span>
           <span class="head-spacer"></span>
+          <span class="retention-wrap">
+            <span class="retention-label" id="retentionLabel">自动清理</span>
+            <span class="theme-switch" role="group" aria-label="自动清理天数">
+              <button type="button" data-retention-days="1" aria-pressed="false">1天</button>
+              <button type="button" data-retention-days="3" aria-pressed="false">3天</button>
+              <button type="button" data-retention-days="7" aria-pressed="false">7天</button>
+              <button type="button" data-retention-days="30" aria-pressed="false">1个月</button>
+            </span>
+            <span class="retention-state" id="retentionState" role="status"></span>
+          </span>
           <div class="theme-switch" role="group" aria-label="主题">
             <button type="button" data-theme-mode="auto" aria-pressed="true">跟随系统</button>
             <button type="button" data-theme-mode="light" aria-pressed="false">亮色</button>
@@ -271,7 +284,7 @@
             刷新
           </button>
         </div>
-        <div class="note"><span class="dot">●</span> 仅显示 Google Voice 邮件</div>
+        <div class="note"><span class="dot">●</span> 仅显示 Google Voice 邮件 · <span id="retentionNote">历史消息保留 3 天自动清理</span></div>
         <div class="toolbar">
           <div class="field search-field">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
@@ -318,7 +331,8 @@
         lastError: "",
         loading: false,
         selectedId: null,
-        search: ""
+        search: "",
+        retentionDays: null
       };
 
       var els = {
@@ -332,7 +346,9 @@
         updatedText: document.getElementById("updatedText"),
         errorBar: document.getElementById("errorBar"),
         list: document.getElementById("list"),
-        reader: document.getElementById("reader")
+        reader: document.getElementById("reader"),
+        retentionState: document.getElementById("retentionState"),
+        retentionNote: document.getElementById("retentionNote")
       };
 
       els.address.textContent = CONFIG.INBOX_ADDRESS;
@@ -364,10 +380,12 @@
         var headers = {};
         var token = els.tokenInput.value.trim() || getToken();
         if (token) headers["Authorization"] = "Bearer " + token;
-        return fetch(CONFIG.WORKER_API + path, {
-          method: options.method || "GET",
-          headers: headers
-        }).then(function (res) {
+        var fetchOptions = { method: options.method || "GET", headers: headers };
+        if (options.body !== undefined) {
+          headers["Content-Type"] = "application/json";
+          fetchOptions.body = JSON.stringify(options.body);
+        }
+        return fetch(CONFIG.WORKER_API + path, fetchOptions).then(function (res) {
           return res.text().then(function (text) {
             var data = null;
             try { data = text ? JSON.parse(text) : null; } catch (e) { /* non-JSON */ }
@@ -530,6 +548,7 @@
           state.unread = typeof data.unread === "number"
             ? data.unread
             : state.messages.filter(function (m) { return m.unread; }).length;
+          if (typeof data.retentionDays === "number") applyRetention(data.retentionDays);
           state.loaded = true;
           state.everLoaded = true;
           state.lastError = "";
@@ -690,6 +709,35 @@
         clearTimeout(tokenTimer);
         tokenTimer = setTimeout(loadInbox, 600);
       });
+
+      /* ---------- 自动清理天数 ---------- */
+      function retentionText(days) { return days === 30 ? "1个月" : days + "天"; }
+      function applyRetention(days) {
+        state.retentionDays = days;
+        var btns = document.querySelectorAll("[data-retention-days]");
+        for (var i = 0; i < btns.length; i++) {
+          btns[i].setAttribute("aria-pressed",
+            Number(btns[i].getAttribute("data-retention-days")) === days ? "true" : "false");
+        }
+        els.retentionNote.textContent = "历史消息保留 " + retentionText(days) + "自动清理";
+      }
+      var retentionBtns = document.querySelectorAll("[data-retention-days]");
+      for (var ri = 0; ri < retentionBtns.length; ri++) {
+        retentionBtns[ri].addEventListener("click", function () {
+          var days = Number(this.getAttribute("data-retention-days"));
+          if (days === state.retentionDays) return;
+          els.retentionState.textContent = "保存中…";
+          api("/api/settings", { method: "POST", body: { retentionDays: days } }).then(function (data) {
+            applyRetention(data.retentionDays);
+            els.retentionState.textContent = "已保存";
+            clearError();
+            loadInbox();
+          }).catch(function (err) {
+            els.retentionState.textContent = "";
+            showError("保存清理天数失败：" + (err.message || err));
+          });
+        });
+      }
 
       /* ---------- theme ---------- */
       var themeMedia = window.matchMedia("(prefers-color-scheme: dark)");

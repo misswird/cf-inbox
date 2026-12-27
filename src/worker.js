@@ -27,10 +27,14 @@
 //   msg:<id>      单封邮件完整 JSON（元数据 + 纯文本 + HTML 正文 + 附件元数据）
 //   inbox:index   邮件摘要数组（最新在前，最多保留 500 封）
 //   meta:stats    统计 { total, unread, updatedAt }
-// 保留期（Ella 2026-12-24 要求、2026-12-27 改为 3 天）：邮件存入满 3 天自动清理。
-//   ① 新邮件写入时带 KV expirationTtl=259200，满 3 天由 KV 自动过期；
-//   ② 存量邮件（无 TTL）由 cleanupExpired 按存入时间删除：每天 cron 一次，
-//      收新邮件与打开收件箱时也顺带清理，索引与全文一起删；
+// 保留期（Ella 2026-12-24 要求 7 天、2026-12-27 改为 3 天，同日改为页面自选）：
+//   页面可选 1 / 3 / 7 / 30 天，设置存 KV 的 meta:settings，默认 3 天，
+//   换设备也一致；读写设置接口都要 token 鉴权。
+//   ① 新邮件写入时带 KV expirationTtl=2592000（最大值 30 天）：TTL 只是
+//      兜底上限，避免用户把保留期调大后旧邮件被 KV 提前过期删掉；
+//      实际删不删由 cleanupExpired 按当前所选天数判定；
+//   ② cleanupExpired 按存入时间删除满所选天数的：每天 cron 一次，
+//      收新邮件、打开收件箱、改小保留期时也顺带清理，索引与全文一起删；
 //   ③ 存入时间取 receivedAt，旧摘要无此字段时用 id 前缀内嵌的存入毫秒
 //      （makeId 生成，实测与 receivedAt 完全一致），再不行用 timestamp；
 //      三者都无法判定的不删（不盲删无日期数据）。
@@ -71,8 +75,23 @@ const STATS_KEY = "meta:stats";
 const MSG_PREFIX = "msg:";
 const MAX_INDEX = 500;
 const MAX_BODY_CHARS = 200000; // 正文单字段截断上限（字符数）
-const RETENTION_MS = 3 * 24 * 60 * 60 * 1000; // 历史消息保留 3 天
-const RETENTION_TTL_SEC = 3 * 24 * 60 * 60; // 259200，KV expirationTtl
+const SETTINGS_KEY = "meta:settings";
+const RETENTION_OPTIONS = [1, 3, 7, 30]; // 页面可选的自动清理天数（30 = 一个月）
+const DEFAULT_RETENTION_DAYS = 3;
+const DAY_MS = 24 * 60 * 60 * 1000;
+// KV TTL 用最大值 30 天兜底：调大保留期时旧邮件不会被 KV 提前删，
+// 实际清理以所选天数为准（cleanupExpired）。
+const MAX_RETENTION_TTL_SEC = 30 * 24 * 60 * 60; // 2592000
+
+// 当前保留天数：读 KV 设置，缺失/非法时用默认 3 天
+export async function getRetentionDays(env) {
+  try {
+    const settings = await env.INBOX_KV.get(SETTINGS_KEY, "json");
+    const days = settings && Number(settings.retentionDays);
+    if (RETENTION_OPTIONS.includes(days)) return days;
+  } catch { /* 读不到设置就用默认值，不阻塞收信/清理 */ }
+  return DEFAULT_RETENTION_DAYS;
+}
 
 // ---------------------------------------------------------------------------
 // 工具
@@ -337,21 +356,22 @@ export function storedAtOf(entry) {
   return null;
 }
 
-function isExpired(entry, now) {
+function isExpired(entry, now, retentionDays = DEFAULT_RETENTION_DAYS) {
   const storedAt = storedAtOf(entry);
-  return storedAt !== null && now - storedAt >= RETENTION_MS;
+  return storedAt !== null && now - storedAt >= retentionDays * DAY_MS;
 }
 
-// 清理存满 3 天的历史消息：索引条目与 msg: 全文一起删。
-// scanOrphans=true 时再扫一遍 msg: 键，删掉不在索引里且已满 3 天的孤儿
+// 清理存满所选天数的历史消息：索引条目与 msg: 全文一起删。
+// scanOrphans=true 时再扫一遍 msg: 键，删掉不在索引里且已过期的孤儿
 // （索引超 500 截断等情况下全文会残留）；cron 与收新邮件时开启，
 // 收件箱轮询时关闭，避免每 15 秒 list 一次。无过期项时不写 KV。
-export async function cleanupExpired(env, { now = Date.now(), scanOrphans = false } = {}) {
+export async function cleanupExpired(env, { now = Date.now(), scanOrphans = false, retentionDays = null } = {}) {
+  const days = RETENTION_OPTIONS.includes(retentionDays) ? retentionDays : await getRetentionDays(env);
   const index = await readIndex(env);
-  const expired = index.filter((m) => isExpired(m, now));
+  const expired = index.filter((m) => isExpired(m, now, days));
   let kept = index;
   if (expired.length > 0) {
-    kept = index.filter((m) => !isExpired(m, now));
+    kept = index.filter((m) => !isExpired(m, now, days));
     for (const m of expired) await env.INBOX_KV.delete(MSG_PREFIX + m.id);
     await writeIndex(env, kept);
     await writeStats(env, kept);
@@ -364,7 +384,7 @@ export async function cleanupExpired(env, { now = Date.now(), scanOrphans = fals
       const page = await env.INBOX_KV.list({ prefix: MSG_PREFIX, limit: 1000, cursor });
       for (const key of page.keys) {
         const id = key.name.slice(MSG_PREFIX.length);
-        if (!inIndex.has(id) && isExpired({ id }, now)) {
+        if (!inIndex.has(id) && isExpired({ id }, now, days)) {
           await env.INBOX_KV.delete(key.name);
           orphansDeleted++;
         }
@@ -372,7 +392,7 @@ export async function cleanupExpired(env, { now = Date.now(), scanOrphans = fals
       cursor = page.list_complete ? undefined : page.cursor;
     } while (cursor);
   }
-  return { deleted: expired.length, orphansDeleted, remaining: kept.length, index: kept };
+  return { deleted: expired.length, orphansDeleted, remaining: kept.length, index: kept, retentionDays: days };
 }
 
 function gvList(envValue, defaults) {
@@ -528,8 +548,9 @@ async function handleEmail(message, env, ctx) {
     sourceAccount: parsed.to || "",
     receivedAt: new Date().toISOString(),
   };
-  // 带 3 天 TTL：满 3 天 KV 自动过期删除全文；索引条目由 cleanupExpired 同步移除
-  await env.INBOX_KV.put(MSG_PREFIX + record.id, JSON.stringify(record), { expirationTtl: RETENTION_TTL_SEC });
+  // 带 30 天 TTL 兜底（最大值）：实际保留天数由 cleanupExpired 按设置判定，
+  // 调大保留期时这封不会被 KV 提前删；索引条目由 cleanupExpired 同步移除
+  await env.INBOX_KV.put(MSG_PREFIX + record.id, JSON.stringify(record), { expirationTtl: MAX_RETENTION_TTL_SEC });
   const index = await readIndex(env);
   // 同一 Message-ID 去重（Gmail 转发偶尔会重发）
   if (record.messageId && index.some((m) => m.messageId === record.messageId)) {
@@ -539,9 +560,9 @@ async function handleEmail(message, env, ctx) {
   index.unshift(summaryOf(record));
   await writeIndex(env, index);
   await writeStats(env, index);
-  // 顺带清理满 3 天的存量（后台执行，不拖慢收信；失败不影响本封已存入）
+  // 顺带清理过期的存量（后台执行，不拖慢收信；失败不影响本封已存入）
   const cleanup = cleanupExpired(env, { scanOrphans: true }).catch((err) =>
-    console.log(`3 天清理失败：${err && err.message ? err.message : err}`));
+    console.log(`自动清理失败：${err && err.message ? err.message : err}`));
   if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(cleanup); else await cleanup;
 
   // —— 可选分发（方案 B，默认关闭）——
@@ -573,6 +594,7 @@ async function handleFetch(request, env) {
 
   if (path === "/api/health") {
     const dropped = await env.INBOX_KV.get("meta:dropped", "json");
+    const retentionDays = await getRetentionDays(env);
     return jsonResponse({
       ok: true, service: "cf-inbox", time: new Date().toISOString(),
       inbox: env.INBOX_ADDRESS || "inbox@example.com",
@@ -580,7 +602,8 @@ async function handleFetch(request, env) {
       gvOnly: (env.GV_ONLY || "true").toLowerCase() !== "false",
       gvMatchMode: (env.GV_MATCH_MODE || "standard").toLowerCase(),
       droppedNonGv: dropped && typeof dropped.droppedNonGv === "number" ? dropped.droppedNonGv : 0,
-      retentionDays: 3,
+      retentionDays,
+      retentionOptions: RETENTION_OPTIONS,
       forwardToCount: (env.FORWARD_TO || "").split(",").map((s) => s.trim()).filter(Boolean).length,
     }, 200, request, env);
   }
@@ -590,18 +613,44 @@ async function handleFetch(request, env) {
     return jsonResponse({ ok: false, error: "未授权：请提供正确的 INBOX_TOKEN" }, 401, request, env);
   }
 
+  if (path === "/api/settings" && request.method === "GET") {
+    return jsonResponse({
+      ok: true, retentionDays: await getRetentionDays(env), retentionOptions: RETENTION_OPTIONS,
+    }, 200, request, env);
+  }
+
+  if (path === "/api/settings" && request.method === "POST") {
+    let body = null;
+    try { body = await request.json(); } catch { /* 非 JSON 下面统一报错 */ }
+    const days = body && Number(body.retentionDays);
+    if (!RETENTION_OPTIONS.includes(days)) {
+      return jsonResponse({
+        ok: false, error: `retentionDays 只能是 ${RETENTION_OPTIONS.join(" / ")}`,
+      }, 400, request, env);
+    }
+    await env.INBOX_KV.put(SETTINGS_KEY, JSON.stringify({
+      retentionDays: days, updatedAt: new Date().toISOString(),
+    }));
+    // 改完立即按新天数清理一次（改小马上生效；改大不会误删）
+    const result = await cleanupExpired(env, { scanOrphans: true, retentionDays: days });
+    return jsonResponse({
+      ok: true, retentionDays: days, retentionOptions: RETENTION_OPTIONS,
+      deleted: result.deleted, orphansDeleted: result.orphansDeleted, remaining: result.remaining,
+    }, 200, request, env);
+  }
+
   if (path === "/api/inbox" && request.method === "GET") {
     const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") || "50", 10) || 50, 1), 100);
     const cursor = Math.max(parseInt(url.searchParams.get("cursor") || "0", 10) || 0, 0);
-    // 打开收件箱时顺带清掉满 3 天的（无过期项时不写 KV，轮询无额外开销）
-    const { index } = await cleanupExpired(env);
+    // 打开收件箱时顺带清掉过期的（无过期项时不写 KV，轮询无额外开销）
+    const { index, retentionDays } = await cleanupExpired(env);
     const page = index.slice(cursor, cursor + limit);
     const nextCursor = cursor + page.length < index.length ? String(cursor + page.length) : null;
     const dropped = await env.INBOX_KV.get("meta:dropped", "json");
     return jsonResponse({
       ok: true, total: index.length,
       unread: index.filter((m) => m.unread).length,
-      messages: page, nextCursor,
+      messages: page, nextCursor, retentionDays, retentionOptions: RETENTION_OPTIONS,
       gvOnly: (env.GV_ONLY || "true").toLowerCase() !== "false",
       droppedNonGv: dropped && typeof dropped.droppedNonGv === "number" ? dropped.droppedNonGv : 0,
     }, 200, request, env);
@@ -612,9 +661,10 @@ async function handleFetch(request, env) {
     if (!id) return jsonResponse({ ok: false, error: "缺少 id 参数" }, 400, request, env);
     const record = await env.INBOX_KV.get(MSG_PREFIX + id, "json");
     if (!record) return jsonResponse({ ok: false, error: "找不到这封邮件" }, 404, request, env);
-    if (isExpired(record, Date.now())) {
-      await cleanupExpired(env);
-      return jsonResponse({ ok: false, error: "这封邮件已满 3 天，已自动清理" }, 404, request, env);
+    const retentionDays = await getRetentionDays(env);
+    if (isExpired(record, Date.now(), retentionDays)) {
+      await cleanupExpired(env, { retentionDays });
+      return jsonResponse({ ok: false, error: `这封邮件已满 ${retentionDays} 天，已自动清理` }, 404, request, env);
     }
     return jsonResponse({ ok: true, message: record }, 200, request, env);
   }
@@ -626,12 +676,13 @@ async function handleFetch(request, env) {
     if (!record) return jsonResponse({ ok: false, error: "找不到这封邮件" }, 404, request, env);
     if (record.unread) {
       record.unread = false;
-      // 重写全文时按剩余保留期设 TTL，不能把 3 天重新起算
+      // 重写全文时 TTL 按 30 天上限的剩余量设，不能把保留期重新起算；
+      // 实际删不删仍由 cleanupExpired 按所选天数判定
       const storedAt = storedAtOf(record);
-      const remainingSec = storedAt === null ? RETENTION_TTL_SEC
-        : Math.floor((storedAt + RETENTION_MS - Date.now()) / 1000);
+      const remainingSec = storedAt === null ? MAX_RETENTION_TTL_SEC
+        : Math.floor((storedAt + MAX_RETENTION_TTL_SEC * 1000 - Date.now()) / 1000);
       if (remainingSec < 60) {
-        // 已满 3 天（或 KV TTL 最小值 60 秒内）：直接清理这封
+        // 已满 30 天上限（或 KV TTL 最小值 60 秒内）：直接清理这封
         await env.INBOX_KV.delete(MSG_PREFIX + id);
         const index = (await readIndex(env)).filter((m) => m.id !== id);
         await writeIndex(env, index);
@@ -662,7 +713,7 @@ async function handleFetch(request, env) {
     return jsonResponse({
       ok: true, service: "cf-inbox",
       inbox: env.INBOX_ADDRESS || "inbox@example.com",
-      endpoints: ["/api/health", "/api/inbox", "/api/message?id=...", "/api/read", "/api/delete"],
+      endpoints: ["/api/health", "/api/inbox", "/api/message?id=...", "/api/read", "/api/delete", "/api/settings"],
     }, 200, request, env);
   }
 
@@ -680,10 +731,10 @@ export default {
   async email(message, env, ctx) {
     await handleEmail(message, env, ctx);
   },
-  // 每日 cron（UTC 03:17）：清理满 3 天的历史消息，含孤儿全文
+  // 每日 cron（UTC 03:17）：按所选天数清理历史消息，含孤儿全文
   async scheduled(event, env, ctx) {
     const result = await cleanupExpired(env, { scanOrphans: true });
-    console.log(`3 天清理：删除 ${result.deleted} 封，孤儿 ${result.orphansDeleted}，剩余 ${result.remaining}`);
+    console.log(`自动清理（保留 ${result.retentionDays} 天）：删除 ${result.deleted} 封，孤儿 ${result.orphansDeleted}，剩余 ${result.remaining}`);
   },
 };
 

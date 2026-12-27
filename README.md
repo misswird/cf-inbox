@@ -140,7 +140,7 @@ Cloudflare 控制台 → 域名 → Email Service → Email Routing → Routing 
 
 ### 6. 验证
 
-- `GET /api/health`：健康检查，不用鉴权，返回 `ok`、`gvOnly`、`retentionDays`（3）、`droppedNonGv`（被丢弃的非 GV 邮件数）。
+- `GET /api/health`：健康检查，不用鉴权，返回 `ok`、`gvOnly`、`retentionDays`（当前自动清理天数，默认 3）、`droppedNonGv`（被丢弃的非 GV 邮件数）。
 - 打开收件页，在访问密钥框里填入 `INBOX_TOKEN`（只存在浏览器本地），应看到邮件列表。
 - 如果 GV 短信没出现：先看 `/api/health` 里的 `droppedNonGv` 是否增加了——
   增加了说明邮件到了 Worker 但被判定为非 GV，需要核对判定常量；
@@ -155,24 +155,34 @@ Cloudflare 控制台 → 域名 → Email Service → Email Routing → Routing 
 | `GET /api/message?id=...` | 单封全文（含 `text`、`html`、附件元数据、`sourceAccount` 来源账号）。 |
 | `POST /api/read?id=...` | 标为已读。 |
 | `POST /api/delete?id=...` | 删除（KV 记录 + 索引一起删，无法恢复）。 |
+| `GET /api/settings` | 读自动清理天数设置（`retentionDays`、`retentionOptions`）。需鉴权。 |
+| `POST /api/settings` | 改自动清理天数，JSON 体 `{"retentionDays": 1\|3\|7\|30}`；保存到 KV 并立即按新天数清理一次。需鉴权。 |
 
 除 `/api/health` 外，所有接口都要带请求头 `Authorization: Bearer <INBOX_TOKEN>`
 或 `X-Inbox-Token: <INBOX_TOKEN>`。跨域只允许 `ALLOWED_ORIGIN` 里的前端域名。
 
 KV 键：`msg:<id>` 单封邮件完整 JSON；`inbox:index` 摘要数组（最新在前，最多 500 封）；
-`meta:stats` 统计；`meta:dropped` 被丢弃的非 GV 邮件数。
+`meta:stats` 统计；`meta:dropped` 被丢弃的非 GV 邮件数；`meta:settings` 自动清理天数设置。
 附件只存元数据（文件名、类型、大小），不存内容；正文单字段超过 20 万字符会被截断并标记。
 
-## 历史消息保留 3 天，自动清理
+## 历史消息自动清理，天数可自选（1 / 3 / 7 天 / 1 个月）
 
-邮件存入满 3 天后会自动删除，不用手动清，历史消息会不断滚动清理：
+收件页页眉有「自动清理」按钮：**1天 / 3天 / 7天 / 1个月** 四档，点一下
+即保存（显示「已保存」），当前档位高亮。设置存在服务端 KV
+（`meta:settings`），换设备打开也一致；读写设置接口都要访问密钥鉴权，
+没密钥改不了。默认 3 天。邮件存入满所选天数后自动删除：
 
-- **新邮件**：写入 KV 时带 `expirationTtl=259200`（3 天），满 3 天全文由 KV 自动过期删除。
-- **存量邮件**（上线清理功能前存入、没有 TTL 的）：由 `cleanupExpired` 按存入时间删除，索引条目和全文一起删，不在索引里的孤儿全文也会扫掉。
-- **清理时机**：每天 UTC 03:17 由 cron 定时清理（`wrangler.toml` 的 `[triggers]`，Worker 的 `scheduled` 入口）；另外收到新邮件、打开收件箱时也会顺带清理。没有过期项时不写 KV，收件页轮询没有额外开销。
+- **新邮件**：写入 KV 时带 `expirationTtl=2592000`（最大值 30 天）兜底，
+  避免把保留期调大后旧邮件被 KV 提前过期删掉；实际删不删由
+  `cleanupExpired` 按当前所选天数判定。
+- **存量邮件**：由 `cleanupExpired` 按存入时间删除，索引条目和全文一起删，
+  不在索引里的孤儿全文也会扫掉。改小天数保存时立即按新值清理一次，
+  改大不会误删。
+- **清理时机**：每天 UTC 03:17 由 cron 定时清理（`wrangler.toml` 的 `[triggers]`，Worker 的 `scheduled` 入口）；另外收到新邮件、打开收件箱、改清理天数时也会顺带清理。没有过期项时不写 KV，收件页轮询没有额外开销。
 - **存入时间判定**：优先用 `receivedAt`，旧摘要没有该字段时用 id 前缀内嵌的存入时间，最后才用邮件的 `timestamp`；三者都判定不了的消息**不删**，不盲删无日期数据。
-- **标已读不重置保留期**：标已读重写全文时按剩余保留时间设置 TTL，从存入起算满 3 天照样删。
-- `GET /api/health` 返回 `retentionDays: 3`，可确认清理功能已上线。
+- **标已读不重置保留期**：标已读重写全文时 TTL 按 30 天上限的剩余量设置，
+  从存入起算满所选天数照样删。
+- `GET /api/health` 返回当前 `retentionDays`，可确认设置已生效。
 
 注意：KV 是最终一致性，清理结果在收件页上最多延迟约一分钟可见，属正常。
 

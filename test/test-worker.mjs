@@ -5,7 +5,7 @@
 // 运行：node --test test/test-worker.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import worker, { parseEmail, isGoogleVoiceEmail, cleanupExpired, storedAtOf } from "../src/worker.js";
+import worker, { parseEmail, isGoogleVoiceEmail, cleanupExpired, storedAtOf, getRetentionDays } from "../src/worker.js";
 
 // ---- 模拟 KV（实现 Worker 用到的 get/put/delete/list 子集）----
 class MockKV {
@@ -220,7 +220,7 @@ test("fetch()：health / inbox / 全文 / 标已读 / 未授权 401", async () =
   assert.equal(missing.status, 404);
 });
 
-// ---- 3 天自动清理（2026-12-24 新增、2026-12-27 由 7 天改 3 天）----
+// ---- 自动清理（2026-12-24 新增 7 天、2026-12-27 改 3 天、同日改页面自选 1/3/7/30）----
 const DAY = 24 * 60 * 60 * 1000;
 function seedEntry(kv, { id, ageDays, now, withReceivedAt = true }) {
   const stored = now - ageDays * DAY;
@@ -287,15 +287,16 @@ test("storedAtOf：receivedAt 优先，id 内嵌次之，timestamp 兜底，无�
   assert.equal(storedAtOf(null), null);
 });
 
-test("email() 新邮件带 3 天 TTL；标已读重写不重置保留期", async () => {
+test("email() 新邮件带 30 天 TTL 兜底；标已读重写不重置保留期", async () => {
   const { kv, env } = await seedInbox();
   const index = await kv.get("inbox:index", "json");
   assert.equal(index.length, 3);
   for (const m of index) {
-    assert.equal(kv.putOptions.get("msg:" + m.id)?.expirationTtl, 259200, "新邮件 TTL 应为 3 天");
+    // TTL 用最大值 30 天：调大保留期时旧邮件不会被 KV 提前删
+    assert.equal(kv.putOptions.get("msg:" + m.id)?.expirationTtl, 2592000, "新邮件 TTL 应为 30 天");
     assert.ok(m.receivedAt, "摘要应带 receivedAt");
   }
-  // 把一封改成 2 天前存入，再标已读：TTL 应只剩约 1 天
+  // 把一封改成 2 天前存入，再标已读：TTL 应只剩约 28 天（30 天上限起算，不重置）
   const target = index[0];
   const rec = await kv.get("msg:" + target.id, "json");
   rec.receivedAt = new Date(Date.now() - 2 * DAY).toISOString();
@@ -305,7 +306,90 @@ test("email() 新邮件带 3 天 TTL；标已读重写不重置保留期", async
     new Request(`http://localhost/api/read?id=${target.id}`, { method: "POST", headers: auth }), env, {});
   assert.equal((await res.json()).ok, true);
   const ttl = kv.putOptions.get("msg:" + target.id)?.expirationTtl;
-  assert.ok(ttl > 0.9 * 86400 && ttl <= 86400, `剩余 TTL 应约 1 天，实际 ${ttl}`);
+  assert.ok(ttl > 27.9 * 86400 && ttl <= 28 * 86400, `剩余 TTL 应约 28 天，实际 ${ttl}`);
+});
+
+test("settings：默认 3 天，四档可改，无 token 401，非法值 400，health/inbox 回读", async () => {
+  const kv = new MockKV();
+  const env = makeEnv(kv);
+  const auth = { Authorization: "Bearer test-token-123", "Content-Type": "application/json" };
+  assert.equal(await getRetentionDays(env), 3, "无设置时默认 3 天");
+
+  const noAuthGet = await worker.fetch(new Request("http://localhost/api/settings"), env, {});
+  assert.equal(noAuthGet.status, 401);
+  const noAuthPost = await worker.fetch(new Request("http://localhost/api/settings", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ retentionDays: 7 }),
+  }), env, {});
+  assert.equal(noAuthPost.status, 401);
+  assert.equal(await getRetentionDays(env), 3, "无 token 不能改设置");
+
+  for (const days of [1, 3, 7, 30]) {
+    const res = await worker.fetch(new Request("http://localhost/api/settings", {
+      method: "POST", headers: auth, body: JSON.stringify({ retentionDays: days }),
+    }), env, {});
+    const data = await res.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.retentionDays, days);
+    assert.equal(await getRetentionDays(env), days);
+    const got = await (await worker.fetch(
+      new Request("http://localhost/api/settings", { headers: auth }), env, {})).json();
+    assert.equal(got.retentionDays, days);
+    assert.deepEqual(got.retentionOptions, [1, 3, 7, 30]);
+  }
+
+  const bad = await worker.fetch(new Request("http://localhost/api/settings", {
+    method: "POST", headers: auth, body: JSON.stringify({ retentionDays: 5 }),
+  }), env, {});
+  assert.equal(bad.status, 400);
+  assert.equal(await getRetentionDays(env), 30, "非法值不改变设置");
+
+  const health = await (await worker.fetch(new Request("http://localhost/api/health"), env, {})).json();
+  assert.equal(health.retentionDays, 30);
+  const inbox = await (await worker.fetch(
+    new Request("http://localhost/api/inbox", { headers: auth }), env, {})).json();
+  assert.equal(inbox.retentionDays, 30);
+});
+
+test("cleanupExpired 按所选天数：四档边界各删对", async () => {
+  for (const days of [1, 3, 7, 30]) {
+    const kv = new MockKV();
+    const env = makeEnv(kv);
+    const now = Date.now();
+    kv.map.set("meta:settings", JSON.stringify({ retentionDays: days }));
+    const oldId = (now - (days + 1) * DAY).toString(36) + "-old" + days;
+    const edgeId = (now - days * DAY + 60000).toString(36) + "-edge" + days;
+    kv.map.set("inbox:index", JSON.stringify([
+      seedEntry(kv, { id: edgeId, ageDays: days, now: now + 60000 }),
+      seedEntry(kv, { id: oldId, ageDays: days + 1, now }),
+    ]));
+    const r = await cleanupExpired(env, { now });
+    assert.equal(r.retentionDays, days);
+    assert.equal(r.deleted, 1, `${days} 天档应删 1 封`);
+    assert.equal(await kv.get("msg:" + oldId), null);
+    assert.ok(await kv.get("msg:" + edgeId), `${days} 天档差 1 分钟应保留`);
+  }
+});
+
+test("改小保留期立即清理；改大不误删", async () => {
+  const kv = new MockKV();
+  const env = makeEnv(kv);
+  const now = Date.now();
+  const auth = { Authorization: "Bearer test-token-123", "Content-Type": "application/json" };
+  const midId = (now - 5 * DAY).toString(36) + "-midtest1"; // 5 天前
+  kv.map.set("inbox:index", JSON.stringify([seedEntry(kv, { id: midId, ageDays: 5, now })]));
+  // 默认 3 天时这封本该被清；先改大到 30 天：不删
+  let res = await (await worker.fetch(new Request("http://localhost/api/settings", {
+    method: "POST", headers: auth, body: JSON.stringify({ retentionDays: 30 }),
+  }), env, {})).json();
+  assert.equal(res.deleted, 0);
+  assert.ok(await kv.get("msg:" + midId));
+  // 再改小到 3 天：立即按新值删
+  res = await (await worker.fetch(new Request("http://localhost/api/settings", {
+    method: "POST", headers: auth, body: JSON.stringify({ retentionDays: 3 }),
+  }), env, {})).json();
+  assert.equal(res.deleted, 1);
+  assert.equal(await kv.get("msg:" + midId), null);
 });
 
 test("fetch /api/inbox 顺带清理满 3 天存量；scheduled 入口可跑", async () => {
